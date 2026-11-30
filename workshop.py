@@ -474,8 +474,8 @@ AGENT_ENV = ("PATH", "HOME", "USER", "LANG", "SHELL", "TMPDIR")
 CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 HIDDEN_FROM_COMMANDS = (*CLAUDE_LOGIN, "OTEL_EXPORTER_OTLP_HEADERS")  # the Claude login and the PostHog token
 
-# Where Claude Code sends each kind of telemetry on the PostHog host: the one place to change after a test session.
-# The AI endpoint keeps only spans named or attributed gen_ai., llm., ai. or traceloop.; /i/v1/traces keeps every span.
+# Where Claude Code sends each kind of telemetry on the PostHog host. The AI endpoint turns Claude Code's spans into
+# traces, generations and spans. It keeps span attributes but drops resource attributes other than service.*.
 POSTHOG_OTLP = {
     "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "/i/v1/metrics",
     "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "/i/v1/logs",  # Claude Code's events
@@ -515,7 +515,10 @@ def agent_env(job: Job) -> dict[str, str]:
             for name, value in job.settings.get("env", {}).items()
         )
     )
-    return {**kept_env(), **telemetry_env(), "CLAUDE_ENV_FILE": str(env_file)}
+    telemetry = telemetry_env()
+    if telemetry:  # Claude Code copies these onto every span, so PostHog can tell jobs apart
+        telemetry["OTEL_RESOURCE_ATTRIBUTES"] = f"workshop.repo={job.repo},workshop.issue={job.issue}"
+    return {**kept_env(), **telemetry, "CLAUDE_ENV_FILE": str(env_file)}
 
 
 def kept_env() -> dict[str, str]:

@@ -136,6 +136,7 @@ def test_telemetry_goes_to_posthog_without_content(fake, monkeypatch):
         assert telemetry[f"OTEL_EXPORTER_OTLP_{signal}_ENDPOINT"].startswith("https://eu.i.posthog.com/i/")
     assert telemetry["OTEL_EXPORTER_OTLP_PROTOCOL"] == "http/protobuf"  # PostHog takes no gRPC
     assert telemetry["OTEL_EXPORTER_OTLP_HEADERS"] == "Authorization=Bearer phc_test"
+    assert agent["otel_resource"] == "workshop.repo=acme/analytics,workshop.issue=12"
 
 
 def skill(name: str, source: str = "") -> str:
