@@ -241,7 +241,13 @@ def agent(state):
     with open(os.environ["CLAUDE_ENV_FILE"]) as f:
         env_file = f.read()
     state["agent_runs"].append(
-        {"prompt": prompt, "cwd": os.getcwd(), "env": sorted(os.environ), "env_file": env_file}
+        {
+            "prompt": prompt,
+            "cwd": os.getcwd(),
+            "env": sorted(os.environ),
+            "env_file": env_file,
+            "otel_resource": os.environ.get("OTEL_RESOURCE_ATTRIBUTES"),
+        }
     )
     handoff = re.search(r"^Handoff directory: (.+)$", prompt, re.M)[1]
 
