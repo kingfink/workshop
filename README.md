@@ -55,7 +55,7 @@ It is for routine changes with obvious, verifiable solutions, such as adding a f
 
 ### run
 
-`run` works each issue in the repo that is ready, oldest first: every open issue labelled `workshop:queued`, and every one labelled `workshop:waiting` that someone with push access has commented on since the tool's latest comment. So to continue after a question, answer it on the issue and run it again. If a job stops with an error, its issue is queued again, the others still run, and `run` exits 1.
+`run` works each issue in the repo that is ready, oldest first: every open issue labelled `workshop:queued`, and every one labelled `workshop:waiting` with a new issue comment or feedback on its open `workshop/issue-<number>` PR from someone with push access. PR conversation comments, submitted reviews and inline comments all count; pending reviews and bot comments do not. To continue after a question, reply on the issue or its PR and run it again. The agent receives the PR feedback and continues on the same branch. The run summary records which PR feedback it read, so unchanged feedback does not repeat a run and feedback added during a run remains ready for the next one. If a job stops with an error, its issue is queued again, the others still run, and `run` exits 1.
 
 `run '<owner>/<repo>#<issue>'` works that one issue, which must be open and labelled `workshop:queued` or `workshop:waiting`.
 
@@ -179,7 +179,7 @@ Each run's record goes in `~/.workshop/logs/evals.jsonl`, and its files in `~/.w
 The tool runs in a Modal function with your GitHub token. It does every clone, push and comment. The agent runs in a separate Modal Sandbox, with the same skills, prompt and Claude Code sandbox settings as on your machine. The differences:
 
 - The working copy goes into the Sandbox as a git bundle, and the job branch's commits come back the same way. The token stays with the tool.
-- The agent has no GitHub tools. The tool puts the issue and its comments in the prompt, and keeps only what people with push access wrote. `update-docs`, which reads other issues and pull requests, needs to run on your machine.
+- The agent has no GitHub tools. The tool puts the issue, its comments and its open PR's comments and reviews in the prompt, and keeps only what people with push access wrote. `update-docs`, which reads other issues and pull requests, needs to run on your machine.
 - If the default branch has `.workshop/setup.sh`, it runs in that commit's files, with the network open, while the Sandbox's image is built. Install the tools that jobs need there, somewhere on the image's `PATH` such as `/usr/local/bin`. It runs at the worktree's path, which names the issue, so each issue builds its own image. Fix attempts reuse it.
 - Commands get no files from your machine, so the target repo's file-based credentials, such as a dbt profile under `allowRead`, aren't there. Its Modal secret, below, takes their place.
 - Changes the agent didn't commit stay in the Sandbox, which is deleted when each agent run ends.
@@ -256,7 +256,7 @@ An issue has one of these workflow labels at a time.
 |---|---|
 | `workshop:queued` | Ready for a run. Applied by the owner. |
 | `workshop:working` | A run is in progress. |
-| `workshop:waiting` | Waiting for the owner. The latest workshop comment says why. A comment from someone with push access readies it for the next run. |
+| `workshop:waiting` | Waiting for the owner. The latest workshop comment says why. An issue comment or new feedback on its open PR from someone with push access readies it for the next run. |
 
 A run that is killed before it can clean up, such as by a power cut, leaves the issue labelled `workshop:working`. Replace that label with `workshop:queued` to run it again.
 

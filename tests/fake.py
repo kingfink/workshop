@@ -78,6 +78,14 @@ def gh(state, args):
         ]
         print(json.dumps([comments[:1], comments[1:]]))  # --slurp: one list per page
     elif args[0] == "api" and (
+        found := re.fullmatch(
+            r"repos/acme/analytics/(issues|pulls)/(\d+)/(comments|reviews)\?per_page=100", args[-1]
+        )
+    ):
+        key = "comment" if found[1] == "issues" else "review" if found[3] == "reviews" else "inline"
+        items = state.get("pr_feedback", {}).get(key, [])
+        print(json.dumps([items[:1], items[1:]]))
+    elif args[0] == "api" and (
         found := re.fullmatch(r"repos/acme/analytics/git/(trees|blobs)/(\w+)(\?recursive=1)?", args[-1])
     ):
         kind, path = (
@@ -188,9 +196,9 @@ def gh(state, args):
         print(
             json.dumps(
                 [
-                    {"number": pr["number"], "url": pr["url"]}
+                    {"number": pr["number"], "url": pr["url"], "isCrossRepository": pr.get("fork", False)}
                     for pr in state["prs"]
-                    if pr["head"] == flag(args, "--head")
+                    if pr["head"] == flag(args, "--head") and pr.get("state", "OPEN") == "OPEN"
                 ]
             )
         )

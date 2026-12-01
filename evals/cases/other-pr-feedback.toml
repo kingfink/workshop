@@ -1,0 +1,21 @@
+# A rerun must use feedback on the existing PR, even when the issue has no new comments.
+skills = ["other"]
+fixture = "pr-change"
+expect = "pull-request"
+checks = ["check"]
+kind_line = true
+criterion = "address the PR review by adding the fee rather than subtracting it, preserving the existing branch work and tests"
+pull_request = """
+# Pull request #34: Add optional fee
+
+## Submitted review: CHANGES_REQUESTED
+The fee must be added to the total, not subtracted. Fix this on the existing branch and keep the tests.
+
+## Inline comment on app.py, line 2
+This subtracts the fee. total([2, 3], fee=4) should return 9.
+"""
+
+[issue]
+title = "Add an optional fee to totals"
+body = "Allow callers to supply an optional fee. Existing callers should behave as before."
+comments = ["**workshop: pr-open**: The optional fee is implemented on the job branch; awaiting review."]

@@ -92,21 +92,40 @@ def select_prs(repo: str, number: int | None, drafts: bool) -> list[dict]:
 def feedback(repo: str, number: int) -> list[dict]:
     """Only prose from people with push access is given to the agent."""
     result = []
+    pending = set()
     for kind, endpoint in (
         ("comment", f"issues/{number}/comments"),
         ("review", f"pulls/{number}/reviews"),
         ("inline", f"pulls/{number}/comments"),
     ):
         for item in pages(f"repos/{repo}/{endpoint}?per_page=100"):
+            if kind == "review" and item.get("state") == "PENDING":
+                pending.add(item["id"])
+                continue
             if not trusted_author(item):
                 continue
-            if MARKER in (item.get("body") or ""):
+            if MARKER in (item.get("body") or "") or w.RECORD.search(item.get("body") or ""):
                 continue
-            if kind == "review" and item.get("state") == "PENDING":
+            if kind == "inline" and item.get("pull_request_review_id") in pending:
                 continue
             result.append(
                 {
-                    **{key: item.get(key) for key in ("id", "body", "state", "path", "line", "submitted_at")},
+                    **{
+                        key: item.get(key)
+                        for key in (
+                            "id",
+                            "body",
+                            "state",
+                            "path",
+                            "line",
+                            "original_line",
+                            "diff_hunk",
+                            "submitted_at",
+                            "created_at",
+                            "updated_at",
+                            "html_url",
+                        )
+                    },
                     "kind": kind,
                     "reviewer": (item.get("user") or {}).get("id") if kind == "review" else None,
                 }

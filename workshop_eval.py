@@ -166,7 +166,7 @@ def issue_end(job: Job, start: dict) -> tuple[str, str, str]:
 
 
 def run_issue(case: dict, job: Job, start: dict) -> tuple[str, str, str]:
-    job.run_agent(initial_prompt(job, issue_thread(case)))
+    job.run_agent(initial_prompt(job, issue_thread(case), case.get("pull_request", "")))
     return issue_end(job, start)
 
 
