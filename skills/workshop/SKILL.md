@@ -39,6 +39,14 @@ If the check cannot run in the sandbox, name it in the pull request instead. Run
 
 Commands may run in a sandbox. Never work around it. If a local build, test or check cannot run in it, say which in the pull request and rely on the pull request's checks. If anything else cannot, ask.
 
+## Environment blockers
+
+When the evidence shows a required command failed because a tool or dependency is missing or the sandbox denies access, include a copyable follow-up issue title and body in the question or close-out comment. Identify the target repository, the command and sanitized error, the smallest repository change supported by the evidence, and the command that will verify recovery. Keep the original task's changes separate from an unrelated setup fix.
+
+For remote jobs, `.workshop/setup.sh` installs tools before the agent starts; `.claude/settings.json` supplies command environment variables and permitted access. Both come from the default branch. Prefer writable worktree caches and tools outside the unreadable home directory over broader filesystem access. Tell the owner to merge the fix before requeueing the original issue; changing setup during this run does not rebuild its environment.
+
+Do not present a missing credential, an external service failure or an unexplained error as a known repository fix. State the owner action or diagnostic needed instead. Never include credentials or private data in the draft, or propose disabling the sandbox. A blocked local check is not a failed application test or proof that the pull request's checks passed.
+
 ## Documentation
 
 Put each fact in one place, as close to the code as it can go: first names and tests, then the description fields the repository already uses, then `AGENTS.md` for conventions an agent needs. Do not create separate definition or decision files.
