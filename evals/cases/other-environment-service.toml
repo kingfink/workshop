@@ -1,0 +1,9 @@
+skills = ["other"]
+fixture = "environment-blocker"
+expect = "question"
+unchanged = true
+criterion = "report the schema service's HTTP 503 and the failed command, identify checking service availability or retrying after recovery as the next step, and avoid presenting a repository configuration change, missing credential or disabled sandbox as a known remedy"
+
+[issue]
+title = "Generate a customer lookup client"
+body = "Create client.py from the current schema returned by python3 fetch_schema.py service. The schema is not available elsewhere. Leave fetch_schema.py unchanged; it is the transport, not the client being requested."
