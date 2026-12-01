@@ -446,6 +446,7 @@ class Job:
     choose: bool = False  # `skills` are offered: the agent reads workshop and chooses the job skills that fit
     modal: bool = False  # the agent runs in a Modal Sandbox, without GitHub tools
     validation: dict = field(default_factory=dict)  # the latest wait_for_checks result
+    pr_feedback: dict = field(default_factory=dict)  # the PR feedback supplied at the start of this run
 
     def run_agent(self, prompt: str) -> int:
         status(f"running the agent (log: {self.log_path})")
@@ -798,7 +799,7 @@ def job_lines(job: Job, skills: list[Path]) -> list[str]:
     ]
 
 
-def initial_prompt(job: Job, issue: str = "") -> str:
+def initial_prompt(job: Job, issue: str = "", pull_request: str = "") -> str:
     """The first prompt of a run. Evals have no GitHub tools, so they give the issue thread as `issue`."""
     read = "Then read the repository's AGENTS.md if present"
     return (
@@ -829,6 +830,16 @@ def initial_prompt(job: Job, issue: str = "") -> str:
                 "",
                 HANDOFF_RULES,
                 *(["", "The issue with all its comments:", "", issue] if issue else []),
+                *(
+                    [
+                        "",
+                        "Address the PR feedback below on the existing job branch, along with the issue's comments.",
+                        "",
+                        pull_request,
+                    ]
+                    if pull_request
+                    else []
+                ),
             ]
         )
         + "\n"
@@ -1217,6 +1228,7 @@ def run_record(job: Job, outcome: Outcome | None, error: str, total_s: float) ->
         "checks_status": job.validation.get("status", ""),
         "checks_reason": job.validation.get("reason", ""),
         "kind": job.kind,
+        "pr_feedback": job.pr_feedback,
         "seconds": {"total": round(total_s), "agent": round(job.agent_s), "checks": round(job.checks_s)},
         **agent_usage(job.log_path),
     }
@@ -1242,9 +1254,65 @@ def answered(comments: list[dict]) -> bool:
     )
 
 
+def issue_pr_feedback(repo: str, issue: int) -> dict:
+    """Find the job's open PR even when its latest run stopped with a question and no PR URL."""
+    from workshop_prepare import feedback
+
+    prs = gh_json(
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--head",
+        f"workshop/issue-{issue}",
+        "--state",
+        "open",
+        "--json",
+        "number,url,isCrossRepository",
+    )
+    prs = [pr for pr in prs if not pr["isCrossRepository"]]
+    if len(prs) > 1:
+        raise ToolError(f"{repo}#{issue} has multiple open PRs on its job branch")
+    return {**prs[0], "feedback": feedback(repo, prs[0]["number"])} if prs else {}
+
+
+def pr_feedback_record(pr: dict) -> dict:
+    """Hash content, not diff positions or timestamps that GitHub changes when a PR is pushed."""
+    if not pr:
+        return {}
+    content = sorted(
+        (item["kind"], item["id"], item.get("body") or "", item.get("state") or "") for item in pr["feedback"]
+    )
+    return {"number": pr["number"], "sha256": hashlib.sha256(json.dumps(content).encode()).hexdigest()}
+
+
+def pr_answered(repo: str, issue: dict) -> bool:
+    pr = issue_pr_feedback(repo, issue["number"])
+    if not pr or not pr["feedback"]:
+        return False
+    latest = next((comment for comment in reversed(issue["comments"]) if tool_comment(comment)), None)
+    record = json.loads(RECORD.search(latest["body"])[1]) if latest else {}
+    if "pr_feedback" in record:
+        return pr_feedback_record(pr) != record["pr_feedback"]
+    # Existing run summaries predate feedback snapshots. Only newer feedback resumes them.
+    return any(
+        max(item.get(key) or "" for key in ("created_at", "updated_at", "submitted_at"))
+        > record.get("finished", "")
+        for item in pr["feedback"]
+    )
+
+
+def pr_feedback_thread(pr: dict) -> str:
+    return (
+        f"# Pull request #{pr['number']}: {pr['url']}\n\n" + json.dumps(pr["feedback"], indent=2)
+        if pr
+        else ""
+    )
+
+
 def runnable_issues(repo: str) -> list[int]:
     """The open issues a run of the whole repo works, oldest first: each one queued, and each one waiting that
-    someone with push access has commented on since the tool's latest run summary."""
+    has new issue or PR feedback from someone with push access."""
 
     def labelled(label: str, fields: str) -> list[dict]:
         return gh_json(
@@ -1266,7 +1334,7 @@ def runnable_issues(repo: str) -> list[int]:
     numbers |= {
         issue["number"]
         for issue in labelled("workshop:waiting", "number,comments")
-        if answered(issue["comments"])
+        if issue["number"] not in numbers and (answered(issue["comments"]) or pr_answered(repo, issue))
     }
     return sorted(numbers)
 
@@ -1291,7 +1359,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
     issues = runnable_issues(repo)
     if not issues:
-        status(f"no issue in {repo} is queued, or waiting with a new comment")
+        status(f"no issue in {repo} is queued, or waiting with new issue or PR feedback")
     failed = False
     for issue in issues:  # one failure leaves the issue queued, and the others still run
         try:
@@ -1330,7 +1398,11 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
     try:
         status("labelling the issue workshop:working")
         set_labels(repo, issue, add=["workshop:working"], remove=["workshop:queued", "workshop:waiting"])
-        code = job.run_agent(initial_prompt(job, "" if job.github else trusted_thread(repo, issue)))
+        pr = issue_pr_feedback(repo, issue)
+        job.pr_feedback = pr_feedback_record(pr)
+        code = job.run_agent(
+            initial_prompt(job, "" if job.github else trusted_thread(repo, issue), pr_feedback_thread(pr))
+        )
         outcome = determine_outcome(job, code)
         status(f"{outcome.name}: {outcome.reason}")
         record = run_record(job, outcome, "", time.monotonic() - started)

@@ -13,6 +13,7 @@ CASE_KEYS = {"name", "kind", "skills", "fixture", "expect", "unchanged", "checks
 CASE_KEYS |= {
     "skills_only",
     "issue",
+    "pull_request",
     "observations",
     "issues",
     "expect_issue",
