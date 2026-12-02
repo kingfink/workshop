@@ -60,6 +60,10 @@ def test_pr_feedback_resumes_waiting_issue_and_reaches_modal_agent_once(fake, mo
     assert len(fake.state["agent_runs"]) == 1
     prompt = fake.state["agent_runs"][0]["prompt"]
     assert note["body"] in prompt and "parser.py" in prompt and "@@ parser @@" in prompt
+    reply = fake.state["pr_replies"][0]
+    endpoint = "pulls/100/comments/21/replies" if kind == "inline" else "issues/100/comments"
+    assert reply["endpoint"] == f"repos/acme/analytics/{endpoint}"
+    assert "Response on the [pull request]" in fake.state["issue"]["comments"][-1]["body"]
     assert fake.run("run", "acme/analytics", "--modal") == 0
     assert len(fake.state["agent_runs"]) == 1
 
@@ -151,3 +155,17 @@ def test_feedback_read_failure_leaves_the_issue_queued(fake, monkeypatch):
     monkeypatch.setattr(w, "issue_pr_feedback", failed)
     assert fake.run("run", "acme/analytics#12") == 1
     assert fake.labels == {"workshop:queued"}
+
+
+def test_reply_destination_tracks_edits_and_inline_parent():
+    pr = {"number": 100, "feedback": [feedback(kind="inline", id=22, in_reply_to_id=21)]}
+    record = {"finished": "2026-01-01T00:00:00Z"}
+    assert w.reply_destination(pr, record, False, 0) == (100, 21)
+    assert w.reply_destination(pr, record, True, 0) is None
+    record["pr_feedback"] = w.pr_feedback_record(pr)
+    assert w.reply_destination(pr, record, False, 0) is None
+    assert w.reply_destination(pr, record, False, 1) == (100, None)
+    pr["feedback"][0]["body"] = "Edited question"
+    assert w.reply_destination(pr, record, False, 0) == (100, 21)
+    pr["feedback"].append(feedback(kind="comment", id=23))
+    assert w.reply_destination(pr, record, False, 0) == (100, None)
