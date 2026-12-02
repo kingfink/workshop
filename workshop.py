@@ -1338,7 +1338,10 @@ def reply_destination(
 def publish_reply(repo: str, destination: tuple[int, int | None], body: str) -> str:
     number, root = destination
     endpoint = f"pulls/{number}/comments/{root}/replies" if root else f"issues/{number}/comments"
-    result = gh_json("api", "--method", "POST", f"repos/{repo}/{endpoint}", "-f", f"body={body}")
+    result = json.loads(
+        gh("api", "--method", "POST", f"repos/{repo}/{endpoint}", "--input", "-",
+           input=json.dumps({"body": body})).stdout
+    )
     return result["html_url"]
 
 
