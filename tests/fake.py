@@ -52,6 +52,12 @@ def gh(state, args):
             return f"gh: {name} failed (HTTP 500)"
     if command == ["auth", "status"]:
         return 0 if state.get("gh_auth_ok", True) else 1
+    elif args[0] == "api" and flag(args, "--method") == "POST" and "/comments" in args[3]:
+        endpoint = args[3]
+        body = json.load(sys.stdin)["body"]
+        url = "https://github.com/acme/analytics/pull/100#issuecomment-999"
+        state.setdefault("pr_replies", []).append({"endpoint": endpoint, "body": body})
+        print(json.dumps({"html_url": url}))
     elif args[0] == "api" and "/issues?" in args[-1]:  # api repos/<repo>/issues?state=<state>&...
         wanted = re.search(r"state=(\w+)", args[-1])[1]
         sys.stdout.write(

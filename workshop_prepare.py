@@ -114,6 +114,7 @@ def feedback(repo: str, number: int) -> list[dict]:
                         key: item.get(key)
                         for key in (
                             "id",
+                            "in_reply_to_id",
                             "body",
                             "state",
                             "path",
