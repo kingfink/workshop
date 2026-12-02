@@ -1340,7 +1340,12 @@ def publish_reply(repo: str, destination: tuple[int, int | None], body: str) -> 
     endpoint = f"pulls/{number}/comments/{root}/replies" if root else f"issues/{number}/comments"
     result = json.loads(
         gh(
-            "api", "--method", "POST", f"repos/{repo}/{endpoint}", "--input", "-",
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/{endpoint}",
+            "--input",
+            "-",
             input=json.dumps({"body": body}),
         ).stdout
     )
@@ -1357,7 +1362,8 @@ def pr_answered(repo: str, issue: dict) -> bool:
         current = pr_feedback_record(pr)
         previous = record["pr_feedback"]
         return (current.get("number"), current.get("sha256")) != (
-            previous.get("number"), previous.get("sha256")
+            previous.get("number"),
+            previous.get("sha256"),
         )
     # Existing run summaries predate feedback snapshots. Only newer feedback resumes them.
     return any(
@@ -1479,9 +1485,7 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
             destination = (int(outcome.pr_url.rsplit("/", 1)[1]), None)
         if destination:
             url = publish_reply(repo, destination, body)
-            body = summary(
-                replace(outcome, note=f"Response on the [pull request]({url})."), job, record
-            )
+            body = summary(replace(outcome, note=f"Response on the [pull request]({url})."), job, record)
         gh("issue", "comment", issue, "--repo", repo, "--body-file", "-", input=body)
         posted = True
     except BaseException as exc:
