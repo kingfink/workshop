@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import replace, dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1286,8 +1286,10 @@ def pr_feedback_record(pr: dict) -> dict:
     return {
         "number": pr["number"],
         "sha256": hashlib.sha256(json.dumps(content).encode()).hexdigest(),
-        "items": {f"{kind}:{id}": hashlib.sha256(json.dumps((body, state)).encode()).hexdigest()
-                  for kind, id, body, state in content},
+        "items": {
+            f"{kind}:{id}": hashlib.sha256(json.dumps((body, state)).encode()).hexdigest()
+            for kind, id, body, state in content
+        },
     }
 
 
@@ -1302,23 +1304,31 @@ def new_pr_feedback(pr: dict, record: dict) -> list[dict]:
             return []
         if "items" in previous:
             return [
-                item for item in pr["feedback"]
+                item
+                for item in pr["feedback"]
                 if previous["items"].get(f"{item['kind']}:{item['id']}")
                 != current["items"][f"{item['kind']}:{item['id']}"]
             ]
     return [
-        item for item in pr["feedback"]
+        item
+        for item in pr["feedback"]
         if max(item.get(key) or "" for key in ("created_at", "updated_at", "submitted_at"))
         > record.get("finished", "")
     ]
 
 
-def reply_destination(pr: dict, record: dict, issue_answered: bool, fix_attempts: int) -> tuple[int, int | None] | None:
+def reply_destination(
+    pr: dict, record: dict, issue_answered: bool, fix_attempts: int
+) -> tuple[int, int | None] | None:
     """A single inline thread gets a threaded reply; mixed feedback gets a PR summary."""
-    if not pr or issue_answered:
+    if not pr:
+        return None
+    if fix_attempts:
+        return pr["number"], None
+    if issue_answered:
         return None
     items = new_pr_feedback(pr, record)
-    if not items and not fix_attempts:
+    if not items:
         return None
     roots = {item.get("in_reply_to_id") or item["id"] for item in items if item["kind"] == "inline"}
     root = next(iter(roots)) if len(roots) == 1 and all(item["kind"] == "inline" for item in items) else None
@@ -1458,6 +1468,8 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
         record = run_record(job, outcome, "", time.monotonic() - started)
         body = summary(outcome, job, record)
         destination = reply_destination(pr, previous, answered(info["comments"]), outcome.fix_attempts)
+        if not pr and outcome.fix_attempts and outcome.pr_url:
+            destination = (int(outcome.pr_url.rsplit("/", 1)[1]), None)
         if destination:
             url = publish_reply(repo, destination, body)
             body = summary(
