@@ -1339,8 +1339,10 @@ def publish_reply(repo: str, destination: tuple[int, int | None], body: str) -> 
     number, root = destination
     endpoint = f"pulls/{number}/comments/{root}/replies" if root else f"issues/{number}/comments"
     result = json.loads(
-        gh("api", "--method", "POST", f"repos/{repo}/{endpoint}", "--input", "-",
-           input=json.dumps({"body": body})).stdout
+        gh(
+            "api", "--method", "POST", f"repos/{repo}/{endpoint}", "--input", "-",
+            input=json.dumps({"body": body}),
+        ).stdout
     )
     return result["html_url"]
 
@@ -1354,7 +1356,9 @@ def pr_answered(repo: str, issue: dict) -> bool:
     if "pr_feedback" in record:
         current = pr_feedback_record(pr)
         previous = record["pr_feedback"]
-        return (current.get("number"), current.get("sha256")) != (previous.get("number"), previous.get("sha256"))
+        return (current.get("number"), current.get("sha256")) != (
+            previous.get("number"), previous.get("sha256")
+        )
     # Existing run summaries predate feedback snapshots. Only newer feedback resumes them.
     return any(
         max(item.get(key) or "" for key in ("created_at", "updated_at", "submitted_at"))
