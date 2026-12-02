@@ -54,7 +54,7 @@ def gh(state, args):
         return 0 if state.get("gh_auth_ok", True) else 1
     elif args[0] == "api" and flag(args, "--method") == "POST" and "/comments" in args[3]:
         endpoint = args[3]
-        body = flag(args, "-f").removeprefix("body=")
+        body = json.load(sys.stdin)["body"]
         url = "https://github.com/acme/analytics/pull/100#issuecomment-999"
         state.setdefault("pr_replies", []).append({"endpoint": endpoint, "body": body})
         print(json.dumps({"html_url": url}))
