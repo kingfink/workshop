@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import replace, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1283,7 +1283,53 @@ def pr_feedback_record(pr: dict) -> dict:
     content = sorted(
         (item["kind"], item["id"], item.get("body") or "", item.get("state") or "") for item in pr["feedback"]
     )
-    return {"number": pr["number"], "sha256": hashlib.sha256(json.dumps(content).encode()).hexdigest()}
+    return {
+        "number": pr["number"],
+        "sha256": hashlib.sha256(json.dumps(content).encode()).hexdigest(),
+        "items": {f"{kind}:{id}": hashlib.sha256(json.dumps((body, state)).encode()).hexdigest()
+                  for kind, id, body, state in content},
+    }
+
+
+def new_pr_feedback(pr: dict, record: dict) -> list[dict]:
+    """Find new or edited feedback, retaining compatibility with older run records."""
+    if not pr:
+        return []
+    previous = record.get("pr_feedback", {})
+    current = pr_feedback_record(pr)
+    if previous.get("number") == pr["number"]:
+        if previous.get("sha256") == current["sha256"]:
+            return []
+        if "items" in previous:
+            return [
+                item for item in pr["feedback"]
+                if previous["items"].get(f"{item['kind']}:{item['id']}")
+                != current["items"][f"{item['kind']}:{item['id']}"]
+            ]
+    return [
+        item for item in pr["feedback"]
+        if max(item.get(key) or "" for key in ("created_at", "updated_at", "submitted_at"))
+        > record.get("finished", "")
+    ]
+
+
+def reply_destination(pr: dict, record: dict, issue_answered: bool, fix_attempts: int) -> tuple[int, int | None] | None:
+    """A single inline thread gets a threaded reply; mixed feedback gets a PR summary."""
+    if not pr or issue_answered:
+        return None
+    items = new_pr_feedback(pr, record)
+    if not items and not fix_attempts:
+        return None
+    roots = {item.get("in_reply_to_id") or item["id"] for item in items if item["kind"] == "inline"}
+    root = next(iter(roots)) if len(roots) == 1 and all(item["kind"] == "inline" for item in items) else None
+    return pr["number"], root
+
+
+def publish_reply(repo: str, destination: tuple[int, int | None], body: str) -> str:
+    number, root = destination
+    endpoint = f"pulls/{number}/comments/{root}/replies" if root else f"issues/{number}/comments"
+    result = gh_json("api", "--method", "POST", f"repos/{repo}/{endpoint}", "-f", f"body={body}")
+    return result["html_url"]
 
 
 def pr_answered(repo: str, issue: dict) -> bool:
@@ -1293,7 +1339,9 @@ def pr_answered(repo: str, issue: dict) -> bool:
     latest = next((comment for comment in reversed(issue["comments"]) if tool_comment(comment)), None)
     record = json.loads(RECORD.search(latest["body"])[1]) if latest else {}
     if "pr_feedback" in record:
-        return pr_feedback_record(pr) != record["pr_feedback"]
+        current = pr_feedback_record(pr)
+        previous = record["pr_feedback"]
+        return (current.get("number"), current.get("sha256")) != (previous.get("number"), previous.get("sha256"))
     # Existing run summaries predate feedback snapshots. Only newer feedback resumes them.
     return any(
         max(item.get(key) or "" for key in ("created_at", "updated_at", "submitted_at"))
@@ -1400,13 +1448,22 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
         set_labels(repo, issue, add=["workshop:working"], remove=["workshop:queued", "workshop:waiting"])
         pr = issue_pr_feedback(repo, issue)
         job.pr_feedback = pr_feedback_record(pr)
+        latest = next((comment for comment in reversed(info["comments"]) if tool_comment(comment)), None)
+        previous = json.loads(RECORD.search(latest["body"])[1]) if latest else {}
         code = job.run_agent(
             initial_prompt(job, "" if job.github else trusted_thread(repo, issue), pr_feedback_thread(pr))
         )
         outcome = determine_outcome(job, code)
         status(f"{outcome.name}: {outcome.reason}")
         record = run_record(job, outcome, "", time.monotonic() - started)
-        gh("issue", "comment", issue, "--repo", repo, "--body-file", "-", input=summary(outcome, job, record))
+        body = summary(outcome, job, record)
+        destination = reply_destination(pr, previous, answered(info["comments"]), outcome.fix_attempts)
+        if destination:
+            url = publish_reply(repo, destination, body)
+            body = summary(
+                replace(outcome, note=f"Response on the [pull request]({url})."), job, record
+            )
+        gh("issue", "comment", issue, "--repo", repo, "--body-file", "-", input=body)
         posted = True
     except BaseException as exc:
         record = record or run_record(
