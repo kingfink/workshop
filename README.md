@@ -292,6 +292,8 @@ Support dependency updates requested through issues. Dependency surveys need the
 
 The owner queues repair issues for the existing issue-to-PR flow. Inspect again after deployment to verify recovery. Extend collection to sources such as dbt or PostHog as needed, matching their findings against the same issues.
 
+A warehouse query is a source too, such as a site's structured-data findings from Google's URL Inspection API loaded into BigQuery. The assessment separates findings that need no change, such as a job posting that publishes no pay, from ones a change can fix, such as a location parser bug. The pipelines that load and model the data may live in other repositories. The agent reads their tables with read-only credentials that the repository being fixed grants, so each job still changes one repository.
+
 ### More job skills
 
 Try each kind of work with the `other` skill first. Write a skill only for the kinds that fail or keep being merged after changes.
