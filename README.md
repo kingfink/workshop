@@ -61,6 +61,14 @@ It is for routine changes with obvious, verifiable solutions, such as adding a f
 
 It clones the issue's repo under `~/.workshop/` and works there, so it can be run from any directory.
 
+If the target repo's default branch has `.workshop/repos.toml`, the agent can also read, but not write, the default branch of each repository it lists:
+
+```toml
+read = ["acme/web", "acme/ingest"]
+```
+
+The tool fetches each one's default branch and gives the agent a read-only copy, named with its path and commit in the prompt. If a listed repository can't be fetched, the job stops with an error naming it, rather than running without it. A listed repo's own `AGENTS.md` and skills are just files to read; they are not offered as job skills, and a rerun copies the listed repo's current default branch.
+
 Unless `--skills` names them, the agent chooses its job skills. Its prompt gives every job skill's name, description and path, the target repo's own included, and it chooses by the kind of work the issue asks for, or `other` if no skill is for it. The skill's own scope rules then decide whether the job goes ahead or asks. The run's comment names the job skills the agent read, or `none`.
 
 The agent runs at `medium` effort. Each invocation's prompt includes its deadline, set by `--agent-timeout`.
@@ -229,7 +237,7 @@ With Claude Code installed and logged in, run `WORKSHOP_TEST_CLAUDE=1 uv run pyt
 - The agent holds no GitHub credentials. It reads GitHub through GitHub's MCP server, read-only and in lockdown mode, which in a public repo hides what people without push access wrote. The tool does every write: it posts the agent's question, or pushes the job branch and opens the pull request.
 - That server runs with your `gh` token, so the agent can read the issues and pull requests of every repository the token can, not only the target repo's.
 - For `prepare`, the tool supplies diffs, checks and failed logs. Only PRs from people with push access or the GitHub Dependabot account supply a diff. Titles, descriptions and feedback come from people with push access. The agent has no GitHub tools.
-- The tool posts what the agent wrote as you: its question, the pull request's title and body, and its closing comment. Anything the agent can read could end up there.
+- The tool posts what the agent wrote as you: its question, the pull request's title and body, and its closing comment. Anything the agent can read could end up there. A repository listed in `.workshop/repos.toml` can be private while the target repo is public; the tool still posts the agent's questions and pull requests, unreviewed, in the target repo.
 - In `run` and the repair phase of `prepare`, the agent's commands run without prompts, always in Claude Code's sandbox: they can write only to the job's worktree, read nothing else in your home directory, and reach no network host. In `inspect` and batch preparation assessment, the agent has file-reading tools and can write only its assessment in the handoff directory; it has no shell. With `inspect --issue`, the tool fetches the target repo's issues for it and keeps only those written by people with push access.
 - A target repo lets its tools reach more with `sandbox.network.allowedDomains`, `sandbox.filesystem.allowRead` and `sandbox.filesystem.allowWrite` in its `.claude/settings.json` on the default branch. Its `permissions.deny` and `permissions.ask` rules apply too.
 - The agent gets only a few variables from the shell `run` starts in, such as `PATH` and `HOME`, so none of that shell's secrets. Variables the target repo's tools need go in the `env` key of the same file, and reach only the agent's commands.
