@@ -8,7 +8,7 @@ Build the smallest thing that meets the need. Anything else is easy to add later
 
 ## Design
 
-- Keep the state between runs on GitHub: issue labels, issue comments and the pull request. Files under `~/.workshop/` are only clones, worktrees, logs, eval runs, and the handoff and the copy of the target repo's skills from the run in progress.
+- Keep the state between runs on GitHub: issue labels, issue comments and the pull request. Files under `~/.workshop/` are only clones, worktrees, logs, eval runs, and the handoff, the copy of the target repo's skills, and the read-only copies of repos listed in `.workshop/repos.toml`, from the run in progress.
 - Give the agent no credentials it does not need. The tool does every write to GitHub.
 - Show the agent nothing on GitHub written by people without push access. GitHub's server runs with `--lockdown-mode`, and anything the tool fetches for the agent keeps only authors whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`.
 - For `prepare`, a PR opened by GitHub's `dependabot[bot]` account is eligible for patch review. Its title, description and comments stay out of agent evidence.

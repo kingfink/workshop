@@ -239,6 +239,44 @@ def test_github_error_is_not_taken_for_a_repo_without_settings(fake):
     assert fake.calls("issue", "edit") == [] and fake.state["agent_runs"] == []
 
 
+def test_listed_repos_reads_repos_toml(monkeypatch):
+    monkeypatch.setattr(workshop, "github_file", lambda repo, commit, path: 'read = ["acme/web"]\n')
+    assert workshop.listed_repos("acme/analytics", DEFAULT) == ["acme/web"]
+
+
+def test_listed_repos_is_empty_without_repos_toml(monkeypatch):
+    monkeypatch.setattr(workshop, "github_file", lambda repo, commit, path: None)
+    assert workshop.listed_repos("acme/analytics", DEFAULT) == []
+
+
+def test_listed_repos_rejects_invalid_toml(monkeypatch):
+    monkeypatch.setattr(workshop, "github_file", lambda repo, commit, path: "not valid toml {{{")
+    with pytest.raises(workshop.ToolError, match="repos.toml"):
+        workshop.listed_repos("acme/analytics", DEFAULT)
+
+
+def test_claude_settings_allows_reading_but_not_writing_listed_repos():
+    job = workshop.Job(
+        "acme/analytics",
+        12,
+        [],
+        "workshop/issue-12",
+        DEFAULT,
+        workshop.Path("clone"),
+        {},
+        workshop.Path("worktree"),
+        workshop.Path("handoff"),
+        workshop.Path("log"),
+        None,
+    )
+    job.reads = [{"repo": "acme/web", "path": workshop.Path("/copies/acme-web"), "commit": "a" * 40}]
+    settings = workshop.claude_settings(job)
+    assert "/copies/acme-web" in settings["sandbox"]["filesystem"]["allowRead"]
+    assert "/copies/acme-web" not in settings["sandbox"]["filesystem"]["allowWrite"]
+    allowed = claude_command(job)[claude_command(job).index("--allowedTools") + 1]
+    assert "Read(//copies/acme-web/**)" in allowed.split(",")
+
+
 def test_unknown_skill_changes_no_labels(fake):
     assert fake.run("run", "acme/analytics#12", "--skills", "nope") == 1
     assert fake.calls("issue", "edit") == [] and fake.state["agent_runs"] == []

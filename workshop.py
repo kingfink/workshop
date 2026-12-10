@@ -14,7 +14,9 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import time
+import tomllib
 import urllib.parse
 from collections import Counter
 from collections.abc import Iterator
@@ -447,6 +449,9 @@ class Job:
     modal: bool = False  # the agent runs in a Modal Sandbox, without GitHub tools
     validation: dict = field(default_factory=dict)  # the latest wait_for_checks result
     pr_feedback: dict = field(default_factory=dict)  # the PR feedback supplied at the start of this run
+    reads: list[dict] = field(
+        default_factory=list
+    )  # other repos listed in .workshop/repos.toml: repo, path (read-only copy) and commit, each
 
     def run_agent(self, prompt: str) -> int:
         status(f"running the agent (log: {self.log_path})")
@@ -459,6 +464,57 @@ class Job:
 
 # --- the agent: Claude Code, with the prompt on stdin.
 # It holds no GitHub credentials: it reads GitHub through a read-only server, and the tool does every write.
+
+
+def listed_repos(repo: str, commit: str) -> list[str]:
+    """The other repositories the target repo's agent may read, from `.workshop/repos.toml` on its default
+    branch: `read = ["acme/web", "acme/ingest"]`. [] if it has no such file."""
+    text = github_file(repo, commit, ".workshop/repos.toml")
+    if text is None:
+        return []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise ToolError("the target repo's .workshop/repos.toml is not valid TOML") from None
+    return data.get("read", [])
+
+
+def fetch_listed_repo(repo: str, into: Path) -> str:
+    """Fetch `repo`'s default branch into the shared clone under ~/.workshop/repos/, and write a copy of that
+    commit without `.git` into `into`, so concurrent jobs don't share one copy. Returns the commit fetched.
+
+    Read from GitHub archives nothing the clone's refs could lie about: `default_branch` asks GitHub directly.
+    """
+    clone = Path.home() / ".workshop" / "repos" / repo
+    if not (clone / ".git").exists():
+        status(f"cloning {repo} into {clone}")
+        gh("repo", "clone", repo, clone, "--", "--no-checkout")
+    _, commit = default_branch(clone)
+    status(f"fetching {repo}")
+    git("-C", clone, "fetch", "--prune", "origin")
+    shutil.rmtree(into, ignore_errors=True)
+    into.mkdir(parents=True)
+    tar_path = into.parent / f"{into.name}.tar"
+    git("-C", clone, "archive", "--format=tar", "-o", tar_path, commit)
+    with tarfile.open(tar_path) as tar:
+        tar.extractall(into, filter="data")
+    tar_path.unlink()
+    return commit
+
+
+def read_repos(repo: str, base: str, into: Path) -> list[dict]:
+    """A read-only copy of each repository `repo` lists in `.workshop/repos.toml`, under `into`.
+
+    Stops the job with an error naming the repo if it can't be fetched, rather than running without it.
+    """
+    reads = []
+    for other in listed_repos(repo, base):
+        try:
+            commit = fetch_listed_repo(other, into / other.replace("/", "-"))
+        except ToolError as exc:
+            raise ToolError(f"could not fetch the listed repository {other}: {exc}") from exc
+        reads.append({"repo": other, "path": into / other.replace("/", "-"), "commit": commit})
+    return reads
 
 
 def repo_settings(repo: str, commit: str) -> dict:
@@ -553,6 +609,7 @@ def claude_settings(job: Job) -> dict:
                     str(job.clone / ".git"),
                     str(job.handoff),
                     "~/.gitconfig",
+                    *(str(read["path"]) for read in job.reads),
                     *filesystem.get("allowRead", []),
                 ],
                 "allowWrite": [str(job.handoff), *filesystem.get("allowWrite", [])],
@@ -587,6 +644,7 @@ def claude_command(job: Job) -> list[str]:
         "Bash",
         *(f"Read(/{path.parent}/**)" for path in job.skills),
         *([f"Read(/{job.evidence_dir}/**)"] if job.evidence_dir else []),
+        *(f"Read(/{read['path']}/**)" for read in job.reads),
         f"Edit(/{job.worktree}/**)",
         f"Edit(/{job.handoff}/**)",
         *(["mcp__github"] if job.github else []),
@@ -796,6 +854,10 @@ def job_lines(job: Job, skills: list[Path]) -> list[str]:
         *(f"  {path}" for path in skills),
         f"Target repository: {job.repo}. Issue: #{job.issue}. Branch: {job.branch}.",
         f"Handoff directory: {job.handoff}",
+        *(
+            f"Read-only repository: {read['repo']} at {read['commit']}, copied to {read['path']}"
+            for read in job.reads
+        ),
     ]
 
 
@@ -1461,6 +1523,7 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
         repo, issue, [], branch, base, clone, repo_settings(repo, base), worktree, handoff, log_path, args
     )
     job.budget, job.modal, job.github = args.budget, args.modal, not args.modal
+    job.reads = read_repos(repo, base, home / "logs" / name / "reads")  # this run's copy of each listed repo
     repo_skills = copy_repo_skills(repo, base, home / "logs" / name / "skills")  # this run's copy
     job.choose = names is None
     job.skills = offered_skills(repo_skills) if job.choose else find_skills(names, repo_skills)
