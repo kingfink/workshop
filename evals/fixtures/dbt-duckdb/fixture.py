@@ -16,7 +16,6 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LOG_CHARS = 10_000  # kept from the end of a failed build's log, as workshop keeps of a failed check's
 LOAD = """import duckdb, pathlib, sys
 con = duckdb.connect(sys.argv[1])
 con.execute("create schema raw")
@@ -62,6 +61,27 @@ def setup(run_dir: Path, cache: Path) -> None:
     worktree = run_dir / "worktree"
     shutil.copy(database, worktree / "fixture.duckdb")  # the agent's own copy of the raw data
     run(["uv", "sync", "--frozen", "--offline", "--quiet"], cwd=worktree, check=True)  # from what uv fetched
+    case = json.loads((run_dir / "case.json").read_text())
+    if unit_test := case.get("unit_test"):
+        (worktree / "models/marts/unit_tests.yml").write_text(
+            json.dumps({"version": 2, "unit_tests": [unit_test]}, indent=2)
+        )
+        run(["git", "add", "models/marts/unit_tests.yml"], cwd=worktree, check=True)
+        run(
+            [
+                "git",
+                "-c",
+                "user.name=workshop",
+                "-c",
+                "user.email=workshop@localhost",
+                "commit",
+                "--quiet",
+                "-m",
+                "Add customer totals unit test",
+            ],
+            cwd=worktree,
+            check=True,
+        )
 
 
 def build(cache: Path, project: Path) -> tuple[bool, str]:
@@ -75,7 +95,7 @@ def build(cache: Path, project: Path) -> tuple[bool, str]:
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
     dbt = [cache / "venv" / "bin" / "dbt", "build", "--project-dir", project, "--profiles-dir", profiles]
     result = run(dbt, cwd=project, env=env)
-    return result.returncode == 0, (result.stdout + result.stderr)[-LOG_CHARS:]
+    return result.returncode == 0, result.stdout + result.stderr
 
 
 def query(cache: Path, project: Path, sql: str) -> list | str:
@@ -115,7 +135,16 @@ def snapshot(cache: Path, project: Path) -> dict:
         for node in manifest["nodes"].values()
         if node["resource_type"] == "test"
     ]
-    return {"tables": tables, "tests": tests}
+    unit_tests = [
+        {
+            "name": test["name"],
+            "model": test["model"],
+            "given": [{"input": item["input"], "rows": item["rows"]} for item in test["given"]],
+            "expect": {"rows": test["expect"]["rows"]},
+        }
+        for test in manifest.get("unit_tests", {}).values()
+    ]
+    return {"tables": tables, "tests": tests, "unit_tests": unit_tests}
 
 
 def preservation_error(before: dict, after: dict, case: dict) -> str:
@@ -150,6 +179,12 @@ def preservation_error(before: dict, after: dict, case: dict) -> str:
 
     if signatures(required) - signatures(after["tests"]):
         return "removed or changed an unrelated test"
+    if original := case.get("unit_test"):
+        tests = [test for test in after.get("unit_tests", []) if test["name"] == original["name"]]
+        if len(tests) != 1 or any(tests[0][key] != original[key] for key in ("model", "expect")):
+            return "removed or weakened the required unit test"
+        if any(item not in tests[0]["given"] for item in original["given"]):
+            return "changed the unit test's existing input"
     return ""
 
 

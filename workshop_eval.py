@@ -166,7 +166,17 @@ def issue_end(job: Job, start: dict) -> tuple[str, str, str]:
 
 
 def run_issue(case: dict, job: Job, start: dict) -> tuple[str, str, str]:
-    job.run_agent(initial_prompt(job, issue_thread(case), case.get("pull_request", "")))
+    if logs := case.get("repair_log"):
+        job.evidence_dir = job.log_path.parent / "checks"
+        job.evidence_dir.mkdir()
+        path = job.evidence_dir / "build.log"
+        path.write_text(
+            logs + "routine progress\n" * case.get("log_noise_lines", 0) + case.get("log_tail", "")
+        )
+        prompt = fix_prompt(job, None, ["dbt build"], f"Full failed-job log: {path}")
+    else:
+        prompt = initial_prompt(job, issue_thread(case), case.get("pull_request", ""))
+    job.run_agent(prompt)
     return issue_end(job, start)
 
 

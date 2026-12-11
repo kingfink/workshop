@@ -50,7 +50,6 @@ SMALL_MODEL = "haiku"  # grades answers in evals
 
 CHECKS_POLL_S = 10  # seconds between looks at a pull request's checks
 NO_CHECKS_GRACE_S = 120  # how long checks may take to appear before we decide there are none
-FAILED_LOG_CHARS = 10_000  # kept from the end of each failed workflow run's log
 NOTE_CHARS = (
     60_000  # kept of the agent's note: GitHub takes 65,536 characters in a comment, the run record included
 )
@@ -609,6 +608,7 @@ def claude_settings(job: Job) -> dict:
                     str(job.clone / ".git"),
                     str(job.handoff),
                     "~/.gitconfig",
+                    *([str(job.evidence_dir)] if job.evidence_dir else []),
                     *(str(read["path"]) for read in job.reads),
                     *filesystem.get("allowRead", []),
                 ],
@@ -1101,10 +1101,9 @@ def wait_for_checks(repo: str, pr: int, timeout_s: int, head: str = "", previous
         time.sleep(CHECKS_POLL_S)
 
 
-def failing_logs(
-    repo: str, failing: list[dict], include_trigger: bool = False, log_dir: Path | None = None
-) -> str:
-    """Save complete failed-job logs when a directory is supplied; otherwise return failed-step tails."""
+def failing_logs(repo: str, failing: list[dict], log_dir: Path, include_trigger: bool = False) -> str:
+    """Save complete failed-job logs and return their paths, or identify unavailable evidence."""
+    log_dir.mkdir(parents=True, exist_ok=True)
     run_ids = dict.fromkeys(re.findall(r"/actions/runs/(\d+)", " ".join(check["link"] for check in failing)))
     logs = []
     for run_id in run_ids:
@@ -1117,36 +1116,29 @@ def failing_logs(
                     title += f" ({run.get('event', 'unknown event')}, actor: {actor})"
             except ToolError:
                 pass  # The failed log may be available even if run metadata is not.
-        if log_dir is not None:
-            try:
-                pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/jobs")
-                jobs = [job for page in pages for job in page["jobs"]]
-            except ToolError:
-                logs.append(f"{title}\n(failed-job list unavailable)")
-                continue
-            failed = [
-                job
-                for job in jobs
-                if job.get("conclusion")
-                in ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")
-            ]
-            if not failed:
-                logs.append(f"{title}\n(no failed-job logs available)")
-            for job in failed:
-                log = gh("run", "view", run_id, "--repo", repo, "--job", job["id"], "--log", check=False)
-                label = f"{title}, job {job['id']} ({job['name']})"
-                if log.returncode or not log.stdout.strip():
-                    logs.append(f"{label}\n(failed-job log unavailable)")
-                    continue
-                log_dir.mkdir(parents=True, exist_ok=True)
-                path = (log_dir / f"{run_id}-{job['id']}.log").resolve()
-                path.write_text(log.stdout, encoding="utf-8")
-                logs.append(f"{label}\nFull failed-job log: {path}")
+        try:
+            pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/jobs")
+            jobs = [job for page in pages for job in page["jobs"]]
+        except ToolError:
+            logs.append(f"{title}\n(failed-job list unavailable)")
             continue
-        log = gh("run", "view", run_id, "--repo", repo, "--log-failed", check=False).stdout.strip()[
-            -FAILED_LOG_CHARS:
+        failed = [
+            job
+            for job in jobs
+            if job.get("conclusion")
+            in ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")
         ]
-        logs.append(f"{title}\n{log}")
+        if not failed:
+            logs.append(f"{title}\n(no failed-job logs available)")
+        for job in failed:
+            log = gh("run", "view", run_id, "--repo", repo, "--job", job["id"], "--log", check=False)
+            label = f"{title}, job {job['id']} ({job['name']})"
+            if log.returncode or not log.stdout.strip():
+                logs.append(f"{label}\n(failed-job log unavailable)")
+                continue
+            path = (log_dir / f"{run_id}-{job['id']}.log").resolve()
+            path.write_text(log.stdout, encoding="utf-8")
+            logs.append(f"{label}\nFull failed-job log: {path}")
     return "\n".join(logs) or "(no GitHub Actions logs found; see the checks on the pull request)"
 
 
@@ -1226,7 +1218,9 @@ def prove(job: Job, pr: dict) -> Outcome:
             )
         attempts += 1
         status(f"checks failed ({', '.join(names)}); fix attempt {attempts} of {job.args.max_fix_attempts}")
-        job.run_agent(fix_prompt(job, pr["number"], names, failing_logs(job.repo, failing)))
+        job.evidence_dir = job.log_path.with_suffix(".checks") / str(attempts)
+        logs = failing_logs(job.repo, failing, job.evidence_dir)
+        job.run_agent(fix_prompt(job, pr["number"], names, logs))
         if question := handoff_text(job, "question.md"):
             return Outcome("needs-info", "the agent has a question", pr["url"], attempts, question)
         publish_commits(job)

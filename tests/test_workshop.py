@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -349,7 +350,9 @@ def test_fix_loop(fake):
     assert fake.outcome(*RUN) == "pr-open"
     _, fix = (run["prompt"] for run in fake.state["agent_runs"])
     assert fix.startswith("Pull request #100 has failing checks.")
-    assert "Failing checks: build\n" in fix and "column new_field not found" in fix
+    assert "Failing checks: build\n" in fix
+    path = workshop.Path(re.search(r"Full failed-job log: (.+)", fix)[1])
+    assert path.read_text() == "ERROR: column new_field not found"
     assert workshop.HANDOFF_RULES in fix  # a fresh invocation: the skills no longer say where the result goes
     assert "Fix attempts: 1 of 2" in fake.summaries()[0]
     assert "API-equivalent cost: $0.50." in fake.summaries()[0]  # both agent runs
@@ -368,6 +371,61 @@ def test_fix_loop(fake):
     assert f"- GitHub checks: passed at `{run['pushed'][:12]}`." in fake.summaries()[0]
     [hidden] = workshop.RECORD.findall(fake.summaries()[0])  # the copy for `workshop score`
     assert json.loads(hidden)["pushed"] == run["pushed"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Database Error: Table raw.customers not found; Unrecognized name: customer_id",
+        "Unit test 'dim_pages_classifies_page_types' references ref('stg_inspections'), but this dependency was not mocked",
+    ],
+)
+def test_issue_repairs_receive_complete_logs_from_each_attempt(fake, monkeypatch, error):
+    full_log = error + "\n" + "routine progress\n" * 1500 + "CalledProcessError: dbt build exited 1\n"
+    assert error not in full_log[-10_000:]
+    fake.set(checks=[{"build": "fail"}], run_logs={"555": full_log})
+    command = workshop.claude_command
+    evidence = []
+
+    def agent_command(job):
+        if job.evidence_dir:
+            evidence.append(job.evidence_dir)
+            settings = workshop.claude_settings(job)["sandbox"]["filesystem"]
+            assert str(job.evidence_dir) in settings["allowRead"]
+            assert str(job.evidence_dir) not in settings["allowWrite"]
+            cmd = claude_command(job)
+            allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
+            assert f"Read(/{job.evidence_dir}/**)" in allowed
+            assert f"Edit(/{job.evidence_dir}/**)" not in allowed
+        return command(job)
+
+    monkeypatch.setattr(workshop, "claude_command", agent_command)
+    assert fake.outcome(*RUN) == "escalated"
+    assert len(evidence) == len(set(evidence)) == 2
+    for agent, folder in zip(fake.state["agent_runs"][1:], evidence, strict=True):
+        path = workshop.Path(re.search(r"Full failed-job log: (.+)", agent["prompt"])[1])
+        assert path.parent == folder and path.read_text() == full_log
+        assert error not in agent["prompt"]  # the full log is a file, not an oversized prompt
+    assert not fake.calls("--log-failed")
+
+
+def test_issue_repair_reports_missing_logs_without_reusing_prior_evidence(fake, monkeypatch):
+    fake.set(checks=[{"build": "fail"}])
+    command = workshop.claude_command
+    evidence = []
+
+    def agent_command(job):
+        if job.evidence_dir:
+            evidence.append(job.evidence_dir)
+            if len(evidence) == 1:
+                fake.set(run_logs={})  # the next retrieval cannot supply this job's log
+        return command(job)
+
+    monkeypatch.setattr(workshop, "claude_command", agent_command)
+    assert fake.outcome(*RUN) == "escalated"
+    assert len(evidence) == 2 and list(evidence[0].glob("*.log"))
+    assert evidence[1].is_dir() and not list(evidence[1].iterdir())
+    assert "failed-job log unavailable" in fake.state["agent_runs"][-1]["prompt"]
 
 
 @pytest.mark.parametrize(

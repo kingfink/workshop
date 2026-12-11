@@ -175,7 +175,7 @@ def test_collect_saves_complete_failed_job_logs(tmp_path, monkeypatch):
     ]
     root_error = "FAIL accepted_values_channel_type\n"
     full_log = root_error + "routine progress\n" * 1000 + "RuntimeError: command failed\n"
-    assert root_error not in full_log[-w.FAILED_LOG_CHARS :]
+    assert root_error not in full_log[-10_000:]
     monkeypatch.setattr(p, "feedback", lambda *a: [])
     monkeypatch.setattr(w, "pr_checks", lambda *a: (item["head"]["sha"], checks))
     fetches = []
@@ -241,7 +241,9 @@ def test_failed_job_logs_report_unavailable_evidence(tmp_path, monkeypatch, fail
             stdout="" if failure == "empty" else "log output\n", returncode=int(failure == "download")
         ),
     )
-    result = w.failing_logs(REPO, [{"link": f"https://github.com/{REPO}/actions/runs/27"}], True, tmp_path)
+    result = w.failing_logs(
+        REPO, [{"link": f"https://github.com/{REPO}/actions/runs/27"}], tmp_path, include_trigger=True
+    )
     if failure == "metadata":
         assert (tmp_path / "27-31.log").read_text() == "log output\n"
         assert "Full failed-job log:" in result
@@ -632,7 +634,7 @@ def test_fix_loop_stops_on_an_external_blocker_or_no_commit(tmp_path, monkeypatc
             }
         ),
     )
-    monkeypatch.setattr(w, "failing_logs", lambda *a: "Missing CI service credentials")
+    monkeypatch.setattr(w, "failing_logs", lambda *a, **kw: "Missing CI service credentials")
 
     def agent(self, prompt):
         prompts.append(prompt)

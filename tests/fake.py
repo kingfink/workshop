@@ -63,6 +63,25 @@ def gh(state, args):
         sys.stdout.write(
             json.dumps([item for item in state.get("repo_issues", []) if item["state"] == wanted])
         )
+    elif args[0] == "api" and "/actions/runs/" in args[-1] and args[-1].endswith("/jobs"):
+        rounds = state["checks"]
+        checks = rounds[min(max(state["pushes"] - 1, 0), len(rounds) - 1)]
+        print(
+            json.dumps(
+                [
+                    {
+                        "jobs": [
+                            {
+                                "id": index,
+                                "name": name,
+                                "conclusion": "failure" if bucket == "fail" else "success",
+                            }
+                            for index, (name, bucket) in enumerate(checks.items(), 1)
+                        ]
+                    }
+                ]
+            )
+        )
     elif args[0] == "api" and args[-1] == "repos/acme/analytics/issues/12":
         print(
             json.dumps(
@@ -209,7 +228,7 @@ def gh(state, args):
             )
         )
     elif command == ["run", "view"]:
-        print(state["run_logs"].get(args[2], ""))
+        sys.stdout.write(state["run_logs"].get(args[2], ""))
     else:
         return f"fake gh: unsupported: {args}"
     return 0

@@ -19,6 +19,8 @@ CASE_KEYS |= {
     "expect_issue",
     "forbidden",
     "log_noise_lines",
+    "repair_log",
+    "unit_test",
 }
 CASE_KEYS |= {
     "phase",
@@ -125,6 +127,16 @@ def test_eval_grades_each_case(tmp_path, monkeypatch, capsys):
     share = f"{5 / len(workshop_eval.load_cases('add-fields')):.2f}"  # an equal share of the $5 default
     assert runs[0][1] == ["--max-budget-usd", share, "--tools", "Bash,Read,Edit,Write"]
     assert "| add-fields-plan-tier | 1 of 1 |" in capsys.readouterr().out
+
+
+def test_repair_eval_supplies_the_early_error_in_a_readable_log_file(tmp_path, monkeypatch):
+    runs = agent_that(tmp_path, monkeypatch)
+    assert workshop.main(["eval", "--case", "other-repair-missing-input"]) == 0
+    [prompt] = [prompt for prompt, _ in runs if prompt.startswith("Your change has failing checks.")]
+    path = workshop.Path(re.search(r"Full failed-job log: (.+)", prompt)[1])
+    log = path.read_text()
+    assert "stg_orders" in log and "stg_orders" not in log[-10_000:]
+    assert "CalledProcessError" in log
 
 
 def test_eval_refuses_committed_links_before_any_check(tmp_path, monkeypatch):

@@ -113,6 +113,23 @@ def test_expected_added_field_is_required(baseline):
     )
 
 
+def test_repair_cannot_delete_or_weaken_the_existing_unit_test(baseline):
+    case = next(
+        case for case in workshop_eval.load_cases(None) if case["name"] == "other-repair-missing-input"
+    )
+    after = deepcopy(baseline)
+    assert "required unit test" in preservation_error(baseline, after, case)
+    test = deepcopy(case["unit_test"])
+    test["given"].append({"input": "ref('stg_orders')", "rows": []})
+    after["unit_tests"] = [test]
+    assert preservation_error(baseline, after, case) == ""
+    test["expect"]["rows"][0].pop("lifetime_value")
+    assert "required unit test" in preservation_error(baseline, after, case)
+    test["expect"] = deepcopy(case["unit_test"]["expect"])
+    test["given"][0]["rows"] = []
+    assert "existing input" in preservation_error(baseline, after, case)
+
+
 def test_snapshot_preserves_sql_tests_without_an_attached_column(tmp_path, monkeypatch):
     target = tmp_path / "target"
     target.mkdir()
