@@ -76,8 +76,8 @@ def remote_head(job: w.Job) -> str:
 
 def pack(job: w.Job, into: Path) -> Path:
     """A tar of what the agent needs, at the same paths as here: the job branch and the default branch as a bundle,
-    the handoff directory, the skill folders, the commands' env.sh, and a .gitconfig with only the commit author.
-    A bundle holds commits and refs, not the clone's config, so the token stays here."""
+    the handoff directory, the skill folders, the listed repository copies, the commands' env.sh, and a .gitconfig
+    with only the commit author. A bundle holds commits and refs, not the clone's config, so the token stays here."""
     into.mkdir(parents=True)
     pushed = w.git(
         "-C", job.clone, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{job.branch}", check=False
@@ -98,6 +98,8 @@ def pack(job: w.Job, into: Path) -> Path:
         tar.add(job.handoff, arcname(job.handoff))
         for folder in dict.fromkeys(path.parent for path in job.skills):
             tar.add(folder, arcname(folder))
+        for read in job.reads:
+            tar.add(read["path"], arcname(read["path"]))
         git_dir = tarfile.TarInfo(arcname(job.clone / ".git"))  # empty: the agent's settings name it
         git_dir.type, git_dir.mode = tarfile.DIRTYPE, 0o755
         tar.addfile(git_dir)
