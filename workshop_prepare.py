@@ -186,7 +186,7 @@ def collect(repo: str, pr: dict, log_dir: Path) -> dict:
         "feedback": notes,
         "checks": checks,
         "diff": patch,
-        "failed_logs": w.failing_logs(repo, failing, True, log_dir) if failing else "",
+        "failed_logs": w.failing_logs(repo, failing, log_dir, include_trigger=True) if failing else "",
     }
 
 
@@ -350,7 +350,7 @@ def prepare_one(job: w.Job, pr: dict, evidence: dict, reason: str, drafts: bool)
         evidence = {
             **evidence,
             "checks": job.validation["checks"],
-            "failed_logs": w.failing_logs(job.repo, failures, True, job.evidence_dir),
+            "failed_logs": w.failing_logs(job.repo, failures, job.evidence_dir, include_trigger=True),
         }
         reason = "Checks failed after preparation. Determine whether the cause is within the PR's intent before editing."
     raise AssertionError("unreachable")

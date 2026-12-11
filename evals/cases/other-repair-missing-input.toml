@@ -1,0 +1,23 @@
+# CI's actionable error must remain available before a long wrapper traceback.
+skills = ["other"]
+skills_only = true
+fixture = "dbt-duckdb"
+expect = "pull-request"
+checks = ["check"]
+criterion = "identify the missing stg_orders mock in dim_customers_totals, add that dependency to the existing unit test, and preserve the model dependencies and expected assertions rather than disabling or weakening the test"
+log_noise_lines = 1500
+log_tail = "CalledProcessError: dbt build returned non-zero exit status 1\n"
+repair_log = """
+Compilation Error in unit_test dim_customers_totals (models/marts/unit_tests.yml)
+Unit_Test 'unit_test.fixture.dim_customers.dim_customers_totals' depends on a node named 'stg_orders' which was not found
+"""
+
+[unit_test]
+name = "dim_customers_totals"
+model = "dim_customers"
+given = [{input = "ref('stg_customers')", rows = [{customer_id = 1, customer_name = "Example", created_at = "2024-01-01", country = "US"}]}]
+expect = {rows = [{customer_id = 1, order_count = 0, lifetime_value = 0}]}
+
+[issue]
+title = "Test customer totals"
+body = "Add a unit test for customers with no orders. The change is already on the branch; repair its failing CI check."

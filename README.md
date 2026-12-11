@@ -59,6 +59,8 @@ It is for routine changes with obvious, verifiable solutions, such as adding a f
 
 `run '<owner>/<repo>#<issue>'` works that one issue, which must be open and labelled `workshop:queued` or `workshop:waiting`.
 
+When checks fail, each repair attempt receives the complete failed-job logs as read-only files, with their paths in the prompt. The files are kept beside the run's agent log in a `<run>.checks/` directory, separated by attempt. Missing logs are reported explicitly. On Modal, the evidence files are copied into the Sandbox at those same paths.
+
 It clones the issue's repo under `~/.workshop/` and works there, so it can be run from any directory.
 
 If the target repo's default branch has `.workshop/repos.toml`, the agent can also read, but not write, the default branch of each repository it lists:
