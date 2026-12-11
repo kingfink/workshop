@@ -59,7 +59,14 @@ def job(tmp_path, monkeypatch):
     )
 
 
-def test_the_working_copy_goes_in_and_comes_back_without_the_token(job, tmp_path):
+@pytest.mark.parametrize("repos", [[], ["acme/ingest", "acme/web"]])
+def test_the_working_copy_goes_in_and_comes_back_without_the_token(job, tmp_path, repos):
+    for repo in repos:
+        path = job.log_path.parent / "reads" / repo.replace("/", "-")
+        (path / "src").mkdir(parents=True)
+        (path / "src" / "schema.py").write_text(f"# {repo} schema\n")
+        job.reads.append({"repo": repo, "path": path, "commit": "fixture"})
+    (job.log_path.parent / "private.log").write_text("SECRET")
     packed = workshop_modal.pack(job, tmp_path / "packed")
     root = tmp_path / "sandbox"  # stands for the Sandbox's /, where the same paths are made
     inside = root / str(job.worktree).lstrip("/")
@@ -88,6 +95,10 @@ def test_the_working_copy_goes_in_and_comes_back_without_the_token(job, tmp_path
     sandbox_home = root / str(Path.home()).lstrip("/")
     assert (root / str(job.skills[0]).lstrip("/")).read_text() == job.skills[0].read_text()
     assert (root / str(job.log_path.parent / "env.sh").lstrip("/")).read_text() == "export DBT_TARGET=dev\n"
+    for read in job.reads:
+        copied = root / str(read["path"]).lstrip("/")
+        assert (copied / "src" / "schema.py").read_text() == f"# {read['repo']} schema\n"
+        assert not (copied / ".git").exists()
 
     (inside / "orders.sql").write_text("select 1\n")
     env = {**os.environ, "GIT_CONFIG_GLOBAL": str(sandbox_home / ".gitconfig")}
