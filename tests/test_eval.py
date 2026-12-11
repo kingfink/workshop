@@ -20,6 +20,7 @@ CASE_KEYS |= {
     "forbidden",
     "log_noise_lines",
     "repair_log",
+    "resume",
     "unit_test",
 }
 CASE_KEYS |= {
@@ -137,6 +138,16 @@ def test_repair_eval_supplies_the_early_error_in_a_readable_log_file(tmp_path, m
     log = path.read_text()
     assert "stg_orders" in log and "stg_orders" not in log[-10_000:]
     assert "CalledProcessError" in log
+
+
+def test_resume_eval_supplies_logs_with_the_original_issue_and_reply(tmp_path, monkeypatch):
+    runs = agent_that(tmp_path, monkeypatch)
+    assert workshop.main(["eval", "--case", "other-resume-missing-input"]) == 0
+    [prompt] = [prompt for prompt, _ in runs]
+    assert prompt.startswith("You are working a job")
+    assert "Ready to be retried" in prompt and "previous run" in prompt
+    path = workshop.Path(re.search(r"Full failed-job log: (.+)", prompt)[1])
+    assert "stg_orders" in path.read_text() and "stg_orders" not in path.read_text()[-10_000:]
 
 
 def test_eval_refuses_committed_links_before_any_check(tmp_path, monkeypatch):

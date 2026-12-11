@@ -895,7 +895,7 @@ def initial_prompt(job: Job, issue: str = "", pull_request: str = "") -> str:
                 *(
                     [
                         "",
-                        "Address the PR feedback below on the existing job branch, along with the issue's comments.",
+                        "Continue the existing PR using its feedback and CI evidence below, along with the issue's comments.",
                         "",
                         pull_request,
                     ]
@@ -1437,6 +1437,23 @@ def pr_feedback_thread(pr: dict) -> str:
     )
 
 
+def resumed_pr_context(job: Job, pr: dict) -> str:
+    """Supply current checks before a resumed job can stop with a question about unavailable CI evidence."""
+    if not pr:
+        return ""
+    head, checks = pr_checks(job.repo, pr["number"])
+    local = git("-C", job.clone, "rev-parse", f"refs/heads/{job.branch}").stdout.strip()
+    if head != local:
+        raise ToolError(
+            "the pull request head changed before the agent started; retry with its current branch"
+        )
+    context = [pr_feedback_thread(pr), f"Current checks at commit {head}:\n{json.dumps(checks, indent=2)}"]
+    if failing := [check for check in checks if check["bucket"] == "fail"]:
+        job.evidence_dir = job.log_path.with_suffix(".checks") / "initial"
+        context.append(failing_logs(job.repo, failing, job.evidence_dir))
+    return "\n\n".join(context)
+
+
 def runnable_issues(repo: str) -> list[int]:
     """The open issues a run of the whole repo works, oldest first: each one queued, and each one waiting that
     has new issue or PR feedback from someone with push access."""
@@ -1531,7 +1548,9 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
         latest = next((comment for comment in reversed(info["comments"]) if tool_comment(comment)), None)
         previous = json.loads(RECORD.search(latest["body"])[1]) if latest else {}
         code = job.run_agent(
-            initial_prompt(job, "" if job.github else trusted_thread(repo, issue), pr_feedback_thread(pr))
+            initial_prompt(
+                job, "" if job.github else trusted_thread(repo, issue), resumed_pr_context(job, pr)
+            )
         )
         outcome = determine_outcome(job, code)
         status(f"{outcome.name}: {outcome.reason}")

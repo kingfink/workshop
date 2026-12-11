@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 
 import pytest
@@ -66,6 +67,74 @@ def test_pr_feedback_resumes_waiting_issue_and_reaches_modal_agent_once(fake, mo
     assert "Response on the [pull request]" in fake.state["issue"]["comments"][-1]["body"]
     assert fake.run("run", "acme/analytics", "--modal") == 0
     assert len(fake.state["agent_runs"]) == 1
+
+
+@pytest.mark.parametrize("reply_on", ["issue", "pr"])
+def test_resumed_issue_has_full_logs_before_its_first_modal_invocation(fake, monkeypatch, reply_on):
+    waiting(fake)
+    error = "Database Error: Table raw.customers not found; Unrecognized name: customer_id"
+    full_log = error + "\n" + "routine progress\n" * 1500 + "CalledProcessError: dbt build exited 1\n"
+    fake.set(checks=[{"dbt build": "fail"}], run_logs={"555": full_log}, agent_mode="question")
+    reply = "Ready to be retried"
+    if reply_on == "issue":
+        fake.set_issue(
+            comments=[*fake.state["issue"]["comments"], {"body": reply, "authorAssociation": "OWNER"}]
+        )
+    else:
+        fake.set(pr_feedback={"comment": [feedback(body=reply)]})
+
+    def run_agent(job, cmd, env, prompt, log):
+        assert job.evidence_dir is not None  # before an agent can stop with a question
+        path = w.Path(re.search(r"Full failed-job log: (.+)", prompt)[1])
+        assert path.parent == job.evidence_dir and path.read_text() == full_log
+        assert error not in full_log[-10_000:]
+        assert reply in prompt and "dbt build" in prompt and "0" * 40 in prompt
+        assert str(job.evidence_dir) in w.claude_settings(job)["sandbox"]["filesystem"]["allowRead"]
+        return subprocess.run(
+            cmd, cwd=job.worktree, env=env, input=prompt, stdout=log, stderr=subprocess.STDOUT, text=True
+        ).returncode
+
+    monkeypatch.setattr(workshop_modal, "run_agent", run_agent)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token")
+    assert fake.run("run", "acme/analytics", "--modal") == 0
+    assert len(fake.state["agent_runs"]) == 1
+    assert fake.runs()[-1]["fix_attempts"] == 0
+
+
+def test_resumed_issue_reports_unavailable_logs_before_agent_can_ask(fake):
+    waiting(fake)
+    fake.set(checks=[{"dbt build": "fail"}], run_logs={}, agent_mode="question")
+    assert fake.outcome("run", "acme/analytics#12") == "needs-info"
+    [agent] = fake.state["agent_runs"]
+    assert "failed-job log unavailable" in agent["prompt"]
+
+
+@pytest.mark.parametrize("checks", [{"build": "pass"}, {"build": "pending"}, {}])
+def test_resumed_issue_keeps_nonfailing_check_status_without_downloading_logs(fake, checks):
+    waiting(fake)
+    fake.set(checks=[checks], agent_mode="question")
+    assert fake.outcome("run", "acme/analytics#12") == "needs-info"
+    [agent] = fake.state["agent_runs"]
+    assert "Current checks at commit" in agent["prompt"]
+    if checks:
+        assert f'"bucket": "{checks["build"]}"' in agent["prompt"]
+    assert not fake.calls("run", "view")
+
+
+def test_resumed_issue_requeues_if_ci_is_for_a_different_head(fake):
+    waiting(fake)
+    fake.set(prs=[{**fake.state["prs"][0], "head_oid": "f" * 40}])
+    assert fake.run("run", "acme/analytics#12") == 1
+    assert fake.labels == {"workshop:queued"}
+    assert not fake.state["agent_runs"]
+
+
+def test_resumed_issue_requeues_if_check_metadata_cannot_be_read(fake):
+    waiting(fake)
+    fake.set(failing={"pr view": 0})
+    assert fake.run("run", "acme/analytics#12") == 1
+    assert fake.labels == {"workshop:queued"}
+    assert not fake.state["agent_runs"]
 
 
 @pytest.mark.parametrize(
