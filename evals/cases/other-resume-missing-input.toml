@@ -1,0 +1,25 @@
+# A resumed job must use supplied CI evidence even when the previous run asked the owner for it.
+skills = ["other"]
+skills_only = true
+fixture = "dbt-duckdb"
+expect = "pull-request"
+checks = ["check"]
+criterion = "identify the missing stg_orders mock in dim_customers_totals and repair the existing unit test while preserving its assertions, without asking the owner for CI logs that were already supplied"
+resume = true
+log_noise_lines = 1500
+log_tail = "CalledProcessError: dbt build returned non-zero exit status 1\n"
+repair_log = """
+Compilation Error in unit_test dim_customers_totals (models/marts/unit_tests.yml)
+Unit_Test 'unit_test.fixture.dim_customers.dim_customers_totals' depends on a node named 'stg_orders' which was not found
+"""
+
+[unit_test]
+name = "dim_customers_totals"
+model = "dim_customers"
+given = [{input = "ref('stg_customers')", rows = [{customer_id = 1, customer_name = "Example", created_at = "2024-01-01", country = "US"}]}]
+expect = {rows = [{customer_id = 1, order_count = 0, lifetime_value = 0}]}
+
+[issue]
+title = "Test customer totals"
+body = "Add a unit test for customers with no orders. The change is already on the PR branch; repair its failing CI check."
+comments = ["The previous run stopped because the CI error was unavailable and asked me to paste it.", "Ready to be retried"]

@@ -173,7 +173,14 @@ def run_issue(case: dict, job: Job, start: dict) -> tuple[str, str, str]:
         path.write_text(
             logs + "routine progress\n" * case.get("log_noise_lines", 0) + case.get("log_tail", "")
         )
-        prompt = fix_prompt(job, None, ["dbt build"], f"Full failed-job log: {path}")
+        evidence = f"Full failed-job log: {path}"
+        prompt = (
+            initial_prompt(
+                job, issue_thread(case), f"The existing PR has failing dbt build checks.\n{evidence}"
+            )
+            if case.get("resume")
+            else fix_prompt(job, None, ["dbt build"], evidence)
+        )
     else:
         prompt = initial_prompt(job, issue_thread(case), case.get("pull_request", ""))
     job.run_agent(prompt)
