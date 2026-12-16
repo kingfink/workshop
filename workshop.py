@@ -50,6 +50,9 @@ SMALL_MODEL = "haiku"  # grades answers in evals
 
 CHECKS_POLL_S = 10  # seconds between looks at a pull request's checks
 NO_CHECKS_GRACE_S = 120  # how long checks may take to appear before we decide there are none
+# What GitHub tells a fine-grained token that reads a private repo's checks
+CHECKS_INACCESSIBLE = "Resource not accessible by personal access token"
+GH_RETRY_S = (5, 30)  # waits before reading from GitHub again after a server error
 NOTE_CHARS = (
     60_000  # kept of the agent's note: GitHub takes 65,536 characters in a comment, the run record included
 )
@@ -105,7 +108,16 @@ def gh(*args, **kwargs) -> subprocess.CompletedProcess:
 
 
 def gh_json(*args):
-    return json.loads(gh(*args).stdout or "null")
+    """A read from GitHub; every caller only reads. A server error (HTTP 5xx) is retried, so a brief outage does not
+    fail the run. Writes go through gh() and are not retried: one that got a server error may still have landed."""
+    for wait in (*GH_RETRY_S, None):
+        try:
+            return json.loads(gh(*args).stdout or "null")
+        except ToolError as exc:
+            if wait is None or not re.search(r"\(HTTP 5\d\d\)", str(exc)):
+                raise
+            status(f"GitHub returned a server error; reading again in {wait}s")
+            time.sleep(wait)
 
 
 def git(*args, **kwargs) -> subprocess.CompletedProcess:
@@ -1073,7 +1085,7 @@ def wait_for_checks(repo: str, pr: int, timeout_s: int, head: str = "", previous
         try:
             observed_head, checks = pr_checks(repo, pr)
         except ToolError as exc:
-            if "Resource not accessible by personal access token" not in str(exc):
+            if CHECKS_INACCESSIBLE not in str(exc):
                 raise
             return {"status": "unverified", "reason": "checks-inaccessible", "head_sha": head, "checks": []}
         head = head or observed_head
@@ -1441,7 +1453,13 @@ def resumed_pr_context(job: Job, pr: dict) -> str:
     """Supply current checks before a resumed job can stop with a question about unavailable CI evidence."""
     if not pr:
         return ""
-    head, checks = pr_checks(job.repo, pr["number"])
+    try:
+        head, checks = pr_checks(job.repo, pr["number"])
+    except ToolError as exc:
+        if CHECKS_INACCESSIBLE not in str(exc):
+            raise
+        unreadable = "Current checks: the GitHub token cannot read this pull request's CI checks."
+        return f"{pr_feedback_thread(pr)}\n\n{unreadable}"
     local = git("-C", job.clone, "rev-parse", f"refs/heads/{job.branch}").stdout.strip()
     if head != local:
         raise ToolError(

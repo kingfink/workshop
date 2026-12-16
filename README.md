@@ -61,7 +61,7 @@ It is for routine changes with obvious, verifiable solutions, such as adding a f
 
 When checks fail, each repair attempt receives the complete failed-job logs as read-only files, with their paths in the prompt. The files are kept beside the run's agent log in a `<run>.checks/` directory, separated by attempt. Missing logs are reported explicitly. On Modal, the evidence files are copied into the Sandbox at those same paths.
 
-When an issue already has an open job PR, its first agent invocation also receives the current check results and complete logs for any failed jobs. Workshop checks that this evidence belongs to the checked-out PR commit before starting the agent.
+When an issue already has an open job PR, its first agent invocation also receives the current check results and complete logs for any failed jobs. Workshop checks that this evidence belongs to the checked-out PR commit before starting the agent. If the GitHub token cannot read the PR's checks, the agent is told so instead.
 
 It clones the issue's repo under `~/.workshop/` and works there, so it can be run from any directory.
 
@@ -210,6 +210,8 @@ To set it up:
 The GitHub Actions workflow deploys to the Modal environment `workshop` after tests pass on a push to `master`, including a merged PR. Create a GitHub environment named `modal`, allow only the `master` branch to deploy to it, and store `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` there for the intended Modal workspace. On plans that support service users, grant the deployment user Contributor access only to `workshop`. The runtime `workshop` secret stays in Modal. Deployments run one at a time, skip commits that are no longer the tip of `master`, and use the commit SHA as their deployment tag. PR checks never deploy.
 
 Fine-grained personal tokens cannot read private repositories' CI checks. For those PRs, Workshop records CI as unverified, comments that the checks need your review on GitHub, and leaves the issue waiting. It does not attempt CI repairs or retry the issue until you reply or queue it again. Public repositories keep the normal check and repair flow.
+
+When GitHub answers a read with a server error (HTTP 5xx), Workshop reads again after 5 and then 30 seconds before failing the run. Writes, such as comments, are not retried, since one that got a server error may still have landed.
 
 ### Monitoring the schedule
 
