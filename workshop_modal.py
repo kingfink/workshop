@@ -1,11 +1,14 @@
-"""Unattended runs: the agent in a Modal Sandbox, and a scheduled Modal function that runs workshop.
+"""Unattended runs: the agent in a Modal Sandbox, and a scheduled Modal function that runs workshop, which a
+GitHub webhook can also start.
 
-Deploy the schedule with `uv run modal deploy workshop_modal.py`, and run it once now with
+Deploy the schedule and the webhook with `uv run modal deploy workshop_modal.py`, and run the schedule once now with
 `uv run modal run workshop_modal.py::work_queue`. `./workshop.py run --modal` uses only `run_agent`.
 Checked against the modal client 1.6.4. Claude Code's sandbox needs the VM runtime: under gVisor it cannot make
 network namespaces.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import shlex
@@ -22,6 +25,7 @@ from pathlib import Path
 import modal
 
 import workshop as w
+from workshop_prepare import MARKER
 
 APP = "workshop"
 CLAUDE_CODE = "2.1.332"  # the version checked in a Modal Sandbox
@@ -310,6 +314,14 @@ def heartbeat(signal: str, batch_id: str) -> None:
     w.status(f"Healthchecks {signal or 'success'} ping failed after 3 attempts")
 
 
+def configured_repos() -> list[str]:
+    return list(
+        dict.fromkeys(
+            filter(None, (name.strip() for name in os.environ.get("WORKSHOP_REPOS", "").split(",")))
+        )
+    )
+
+
 def batch_summary(path: Path, offset: int) -> dict:
     """Only this batch's issue records, with pointers back to the detailed records and GitHub."""
     if not path.exists():
@@ -350,9 +362,13 @@ def batch_summary(path: Path, offset: int) -> dict:
     timeout=6 * 3600,
     max_containers=1,  # one run at a time: a late run waits for the one before
 )
-def work_queue() -> None:
-    """Work each configured repo's queued issues, as `./workshop.py run <owner>/<repo> --modal` does. One repo's
-    failure leaves the others to run, and fails the function at the end, so Modal shows it."""
+def work_queue(repo: str = "") -> None:
+    """Work each configured repo's queued issues, as `./workshop.py run <owner>/<repo> --modal` does, or with `repo`,
+    as the webhook asks, only that one. One repo's failure leaves the others to run, and fails the function at the
+    end, so Modal shows it."""
+    if repo and repo.lower() not in map(str.lower, configured_repos()):
+        w.status(f"{repo} is not in WORKSHOP_REPOS")
+        return
     started = time.monotonic()
     directory = Path.home() / ".workshop" / "logs"
     records = directory / "runs.jsonl"
@@ -368,11 +384,10 @@ def work_queue() -> None:
     heartbeat("/start", batch["batch_id"])
     try:
         offset = records.stat().st_size if records.exists() else 0
-        repos = list(
-            dict.fromkeys(filter(None, (name.strip() for name in os.environ["WORKSHOP_REPOS"].split(","))))
-        )
+        repos = configured_repos()
         if not repos:
             raise w.ToolError("WORKSHOP_REPOS must name at least one repo")
+        repos = [name for name in repos if not repo or name.lower() == repo.lower()]
         batch["repos"] = repos
         event = {**batch, "event": "batch_start", "status": "running"}
         w.save_record(event, directory / "batches.jsonl")
@@ -407,3 +422,79 @@ def work_queue() -> None:
         finally:
             w.status(json.dumps(batch))
             heartbeat("" if batch["status"] == "succeeded" else "/fail", batch["batch_id"])
+
+
+# --- the webhook: GitHub starts work_queue for a repo when a comment, review or label may have made an issue
+# runnable, so it need not wait for the hour. work_queue still runs one call at a time and works only what is runnable,
+# so a repeated or extra event starts a call that finds nothing to do. The hourly schedule stays, as GitHub does not
+# deliver a failed event again.
+
+WEBHOOK_IMAGE = TOOL_IMAGE.pip_install("fastapi[standard]")
+with WEBHOOK_IMAGE.imports():
+    import fastapi
+
+# For each issue, when a workshop:queued label last started work_queue.
+label_runs = modal.Dict.from_name("workshop-label-runs", create_if_missing=True)
+LABEL_RETRY_S = 3600
+FEEDBACK = {
+    "issue_comment": "comment",
+    "pull_request_review": "review",
+    "pull_request_review_comment": "comment",
+}
+
+
+def signed(secret: str, body: bytes, signature: str) -> bool:
+    """Whether GitHub signed the body with the webhook's secret. Without a secret, nothing is signed."""
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return bool(secret) and hmac.compare_digest(expected, signature)
+
+
+def trigger(event: str, payload: dict) -> tuple[str, str]:
+    """The repo an event may have made an issue runnable in, and, when workshop:queued was added, that issue; or
+    ("", "") if it cannot have. Comments and reviews count only from people with push access, and not the tool's
+    own, which end in a run record or carry the prepare marker."""
+    repo = (payload.get("repository") or {}).get("full_name", "")
+    if event == "issues":
+        if (
+            payload.get("action") == "labeled"
+            and (payload.get("label") or {}).get("name") == "workshop:queued"
+        ):
+            return repo, f"{repo}#{payload['issue']['number']}"
+    elif event in FEEDBACK:
+        item = payload.get(FEEDBACK[event]) or {}
+        body = item.get("body") or ""
+        if item.get("author_association") in w.TRUSTED_AUTHORS and not (
+            w.RECORD.search(body) or MARKER in body
+        ):
+            return repo, ""
+    return "", ""
+
+
+async def receive(event: str, body: bytes, signature: str) -> int:
+    """The HTTP status for one delivery: 401 unless GitHub signed it, 202 if it started work_queue, otherwise 204.
+    A label starts work_queue at most once an hour for each issue. After an error the tool labels the issue
+    workshop:queued again, and its token may be the owner's own, so an event cannot show who added the label: this
+    keeps a failing issue from being retried in a loop."""
+    if not signed(os.environ.get("WORKSHOP_WEBHOOK_SECRET", ""), body, signature):
+        return 401
+    repo, issue = trigger(event, json.loads(body))
+    if not repo:
+        return 204
+    if issue:
+        now = time.time()
+        if now - await label_runs.get.aio(issue, 0) < LABEL_RETRY_S:
+            return 204
+        await label_runs.put.aio(issue, now)
+    await work_queue.spawn.aio(repo)
+    return 202
+
+
+@app.function(image=WEBHOOK_IMAGE, secrets=[modal.Secret.from_name("workshop-webhook")])  # only the webhook's
+@modal.fastapi_endpoint(method="POST")
+async def webhook(request: "fastapi.Request"):
+    """GitHub's webhook for the configured repos. It sends JSON, signed with WORKSHOP_WEBHOOK_SECRET."""
+    headers = request.headers
+    status = await receive(
+        headers.get("x-github-event", ""), await request.body(), headers.get("x-hub-signature-256", "")
+    )
+    return fastapi.Response(status_code=status)

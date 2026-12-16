@@ -55,7 +55,7 @@ It is for routine changes with obvious, verifiable solutions, such as adding a f
 
 ### run
 
-`run` works each issue in the repo that is ready, oldest first: every open issue labelled `workshop:queued`, and every one labelled `workshop:waiting` with a new issue comment or feedback on its open `workshop/issue-<number>` PR from someone with push access. PR conversation comments, submitted reviews and inline comments all count; pending reviews and bot comments do not. To continue after a question, reply on the issue or its PR and run it again. The agent receives the PR feedback and continues on the same branch. The run summary records which PR feedback it read, so unchanged feedback does not repeat a run and feedback added during a run remains ready for the next one. If a job stops with an error, its issue is queued again, the others still run, and `run` exits 1.
+`run` works each issue in the repo that is ready, oldest first: every open issue labelled `workshop:queued`, and every one labelled `workshop:waiting` with a new issue comment or feedback on its open `workshop/issue-<number>` PR from someone with push access. PR conversation comments, submitted reviews and inline comments all count; pending reviews and bot comments do not. To continue after a question, reply on the issue or its PR and run it again. The agent receives the PR feedback and continues on the same branch. The run summary records which PR feedback it read and the issue's last comment when the agent started, so unchanged feedback does not repeat a run, and feedback or an issue comment added during a run remains ready for the next one. If a job stops with an error, its issue is queued again, the others still run, and `run` exits 1.
 
 `run '<owner>/<repo>#<issue>'` works that one issue, which must be open and labelled `workshop:queued` or `workshop:waiting`.
 
@@ -186,7 +186,7 @@ Each run's record goes in `~/.workshop/logs/evals.jsonl`, and its files in `~/.w
 
 ## Unattended runs on Modal
 
-`workshop_modal.py` runs `run <owner>/<repo> --modal` every hour on [Modal](https://modal.com) for each repo you configure, one run at a time. It works only the issues you labelled, as `run` does.
+`workshop_modal.py` runs `run <owner>/<repo> --modal` every hour on [Modal](https://modal.com) for each repo you configure, one run at a time, and sooner when a [GitHub webhook](#starting-runs-from-github) reports a comment, review or label. It works only the issues you labelled, as `run` does.
 
 The tool runs in a Modal function with your GitHub token. It does every clone, push and comment. The agent runs in a separate Modal Sandbox, with the same skills, prompt and Claude Code sandbox settings as on your machine. The differences:
 
@@ -198,7 +198,7 @@ The tool runs in a Modal function with your GitHub token. It does every clone, p
 - Changes the agent didn't commit stay in the Sandbox, which is deleted when each agent run ends.
 - The Sandbox can reach Anthropic's API, the PostHog host if you set one, and the target repo's `sandbox.network.allowedDomains`.
 - If a Modal secret named `workshop-<owner>--<repo>` in lowercase, such as `workshop-acme--analytics`, exists, its values reach the agent's commands. That is where the target repo's own credentials go.
-- Transcripts, per-issue `runs.jsonl`, and scheduled-batch `batches.jsonl` go on the Modal volume `workshop-logs`. The clones and worktrees last only for the run.
+- Transcripts, per-issue `runs.jsonl`, and per-batch `batches.jsonl` go on the Modal volume `workshop-logs`. The clones and worktrees last only for the run.
 
 To set it up:
 
@@ -213,13 +213,27 @@ Fine-grained personal tokens cannot read private repositories' CI checks. For th
 
 When GitHub answers a read with a server error (HTTP 5xx), Workshop reads again after 5 and then 30 seconds before failing the run. Writes, such as comments, are not retried, since one that got a server error may still have landed.
 
+### Starting runs from GitHub
+
+A GitHub webhook starts a repo's run as soon as an issue may be ready, rather than at the next hour. The deploy includes a `webhook` endpoint. For a repo in `WORKSHOP_REPOS`, it starts that repo's run when someone with push access comments on an issue or PR, submits a review or leaves an inline comment, or when an issue is labelled `workshop:queued`. Runs still go one at a time and work only what is ready, so a repeated event starts a run that finds nothing to do. The hourly schedule stays, as GitHub does not deliver a failed event again.
+
+After an error, the tool labels the issue `workshop:queued` again, and with your token GitHub reports that as your change. So a label starts a run at most once an hour for each issue: a failing issue is retried hourly, as before, and a label you add within the hour waits for the schedule. The time of each is kept in the Modal Dict `workshop-label-runs`; if it is lost, an issue can be retried once more.
+
+To set it up:
+
+1. Make a random secret, for example with `openssl rand -hex 32`, and create a Modal secret named `workshop-webhook` holding it as `WORKSHOP_WEBHOOK_SECRET`. The endpoint gets only this secret. Create it before deploying: a deploy fails without it.
+2. Deploy, and copy the `webhook` URL that `modal deploy` prints.
+3. In each target repo's settings, add a webhook with that URL, content type `application/json`, the secret, and these events: Issues, Issue comments, Pull request reviews and Pull request review comments.
+
+The webhook's Recent Deliveries on GitHub show each response: 202 started a run, 204 ignored the event, and 401 means the secrets differ.
+
 ### Monitoring the schedule
 
 Enable deployed-function alerts and failure digests in Modal's notification settings, and unmute the environment containing Workshop. Modal's workspace OpenTelemetry integration exports infrastructure telemetry separately from Claude's telemetry; configure `WORKSHOP_POSTHOG_TOKEN` and `WORKSHOP_POSTHOG_HOST` in the runtime secret for the latter.
 
 For missed or hung runs, create a dedicated Healthchecks check with cron `0 * * * *` in UTC. Set its grace period above the function's six-hour timeout, for example six hours and fifteen minutes; this also delays missing-run alerts, but avoids flagging a healthy long batch. Enable the check's notification integration and add its ping URL as `HEALTHCHECKS_PING_URL` in the Modal `workshop` secret. Redeploy after changing runtime secrets.
 
-Each scheduled batch sends start, success, or failure pings, correlated by a batch ID. Pings carry no job data. A monitoring outage is logged without the ping URL and does not stop issue processing. Errors, interruptions, and log-save failures fail the Modal call and send a failure ping; a hard timeout or process loss is detected by the check's grace period.
+Each batch, scheduled or started by the webhook, sends start, success, or failure pings, correlated by a batch ID. Pings carry no job data. A monitoring outage is logged without the ping URL and does not stop issue processing. Errors, interruptions, and log-save failures fail the Modal call and send a failure ping; a hard timeout or process loss is detected by the check's grace period.
 
 Batch start and end records appear in Modal logs and `batches.jsonl`, with the batch ID, Modal call ID, deployed commit, duration, failed repos, issue outcomes, PR count, and unverified-CI count. Job pointers identify the detailed issue records. A successful batch means the runner finished: `needs-info` and `escalated` outcomes still need the owner's attention and remain visible in the summary. PR counts include both newly opened and updated PRs.
 
