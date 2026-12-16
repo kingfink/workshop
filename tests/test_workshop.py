@@ -546,6 +546,55 @@ def test_other_check_errors_still_fail(monkeypatch):
         workshop.wait_for_checks("acme/analytics", 12, 0, "head")
 
 
+SERVER_ERROR = workshop.ToolError(
+    "`gh api user` failed: gh: No server is currently available to service your request. (HTTP 503)"
+)
+
+
+@pytest.mark.parametrize(
+    "replies, result, calls",
+    [
+        ([SERVER_ERROR, '{"login": "owner"}'], {"login": "owner"}, 2),
+        ([SERVER_ERROR, SERVER_ERROR, '{"login": "owner"}'], {"login": "owner"}, 3),
+        ([SERVER_ERROR] * 3, "HTTP 503", 3),
+        ([workshop.ToolError("`gh api user` failed: gh: Not Found (HTTP 404)")], "HTTP 404", 1),
+    ],
+    ids=["one server error", "two server errors", "outage outlasts retries", "client error"],
+)
+def test_github_reads_retry_server_errors_only(monkeypatch, replies, result, calls):
+    made = []
+
+    def sh(cmd, **kwargs):
+        reply = replies[len(made)]
+        made.append(cmd)
+        if isinstance(reply, Exception):
+            raise reply
+        return subprocess.CompletedProcess(cmd, 0, reply, "")
+
+    monkeypatch.setattr(workshop, "sh", sh)
+    monkeypatch.setattr(workshop, "GH_RETRY_S", (0, 0))
+    if isinstance(result, str):
+        with pytest.raises(workshop.ToolError, match=result):
+            workshop.gh_json("api", "user")
+    else:
+        assert workshop.gh_json("api", "user") == result
+    assert len(made) == calls
+
+
+def test_github_writes_are_not_retried(monkeypatch):
+    made = []
+
+    def sh(cmd, **kwargs):
+        made.append(cmd)
+        raise SERVER_ERROR
+
+    monkeypatch.setattr(workshop, "sh", sh)
+    monkeypatch.setattr(workshop, "GH_RETRY_S", (0, 0))
+    with pytest.raises(workshop.ToolError, match="HTTP 503"):
+        workshop.gh("issue", "comment", 12, "--repo", "acme/analytics", "--body-file", "-", input="done")
+    assert len(made) == 1  # the comment may have been posted
+
+
 def test_agent_timeout(fake):
     fake.set(agent_mode="sleep")
     assert fake.outcome(*RUN, "--agent-timeout", "1") == "escalated"

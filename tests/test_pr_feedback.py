@@ -129,6 +129,24 @@ def test_resumed_issue_requeues_if_ci_is_for_a_different_head(fake):
     assert not fake.state["agent_runs"]
 
 
+def test_resumed_issue_runs_when_the_token_cannot_read_checks(fake, monkeypatch):
+    waiting(fake)
+    fake.set(agent_mode="question")
+
+    def denied(*args):
+        raise w.ToolError(
+            "GraphQL: Resource not accessible by personal access token "
+            "(repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)"
+        )
+
+    monkeypatch.setattr(w, "pr_checks", denied)
+    assert fake.outcome("run", "acme/analytics#12") == "needs-info"
+    assert fake.labels == {"workshop:waiting"}
+    [agent] = fake.state["agent_runs"]
+    assert "cannot read this pull request's CI checks" in agent["prompt"]
+    assert "Current checks at commit" not in agent["prompt"]
+
+
 def test_resumed_issue_requeues_if_check_metadata_cannot_be_read(fake):
     waiting(fake)
     fake.set(failing={"pr view": 0})

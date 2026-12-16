@@ -106,4 +106,5 @@ def fake(tmp_path, monkeypatch) -> Fake:
     monkeypatch.setattr(workshop, "claude_command", lambda job: [str(bin_dir / "agent")])
     monkeypatch.setattr(workshop, "CHECKS_POLL_S", 0.05)
     monkeypatch.setattr(workshop, "NO_CHECKS_GRACE_S", 0.3)
+    monkeypatch.setattr(workshop, "GH_RETRY_S", (0, 0))  # the fake's failures are server errors
     return f
