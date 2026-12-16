@@ -1,4 +1,7 @@
 import argparse
+import asyncio
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -6,11 +9,13 @@ import subprocess
 import tarfile
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import workshop
 import workshop_modal
+from workshop_prepare import MARKER
 
 BRANCH = "workshop/issue-12"
 
@@ -441,3 +446,131 @@ def test_setup_sh_runs_in_the_default_branchs_files_at_the_worktrees_path(job, t
     assert image is not workshop_modal.AGENT_IMAGE
     assert (tmp_path / "build" / "default" / ".workshop" / "setup.sh").read_text() == "uv sync --frozen\n"
     assert not (tmp_path / "build" / "default" / "modal.toml").is_symlink()
+
+
+# --- the webhook
+
+SECRET = "webhook-secret"
+REPO = {"full_name": "acme/analytics"}
+
+
+class Aio:
+    def __init__(self, function):
+        self.aio = function
+
+
+@pytest.fixture
+def webhook(monkeypatch):
+    """The label times the webhook keeps, and the repos it started work_queue for."""
+    labels, started = {}, []
+
+    async def get(key, default=None):
+        return labels.get(key, default)
+
+    async def put(key, value):
+        labels[key] = value
+
+    async def spawn(repo):
+        started.append(repo)
+
+    monkeypatch.setattr(workshop_modal, "label_runs", SimpleNamespace(get=Aio(get), put=Aio(put)))
+    monkeypatch.setattr(workshop_modal, "work_queue", SimpleNamespace(spawn=Aio(spawn)))
+    monkeypatch.setenv("WORKSHOP_WEBHOOK_SECRET", SECRET)
+    return labels, started
+
+
+def delivery(event: str, payload: dict, secret: str = SECRET) -> tuple[str, bytes, str]:
+    body = json.dumps({**payload, "repository": REPO}).encode()
+    return event, body, "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def receive(event: str, body: bytes, signature: str) -> int:
+    return asyncio.run(workshop_modal.receive(event, body, signature))
+
+
+def comment(body: str = "Use the contact_email column.", association: str = "OWNER") -> dict:
+    return {"comment": {"body": body, "author_association": association}}
+
+
+def labeled(name: str, number: int = 12) -> dict:
+    return {"action": "labeled", "label": {"name": name}, "issue": {"number": number}}
+
+
+def test_the_webhook_refuses_deliveries_github_did_not_sign(webhook, monkeypatch):
+    _, started = webhook
+    event, body, signature = delivery("issue_comment", comment())
+    assert receive(event, body, "") == 401
+    assert receive(event, body + b" ", signature) == 401
+    assert receive(*delivery("issue_comment", comment(), "another secret")) == 401
+    monkeypatch.setenv("WORKSHOP_WEBHOOK_SECRET", "")
+    assert receive(*delivery("issue_comment", comment(), "")) == 401  # no secret: nothing is signed
+    assert started == []
+    monkeypatch.setenv("WORKSHOP_WEBHOOK_SECRET", SECRET)
+    assert receive(event, body, signature) == 202 and started == ["acme/analytics"]
+
+
+@pytest.mark.parametrize(
+    "event, payload, starts",
+    [
+        ("issue_comment", comment(), True),
+        ("pull_request_review", {"review": {"body": None, "author_association": "MEMBER"}}, True),
+        ("pull_request_review_comment", comment(association="COLLABORATOR"), True),
+        ("issues", labeled("workshop:queued"), True),
+        ("issue_comment", comment(association="CONTRIBUTOR"), False),
+        (
+            "issue_comment",
+            comment("**workshop: needs-info**: a question.\n\n<!-- workshop-run: {} -->\n"),
+            False,
+        ),
+        ("issue_comment", comment(f"{MARKER}\nThe PR is ready."), False),
+        ("issues", labeled("workshop:working"), False),
+        ("issues", {**labeled("workshop:queued"), "action": "unlabeled"}, False),
+        ("ping", {"zen": "Keep it logically awesome."}, False),
+    ],
+    ids=[
+        "issue or PR comment",
+        "review without text",
+        "inline comment",
+        "queued label",
+        "no push access",
+        "run summary",
+        "prepare report",
+        "other label",
+        "label removed",
+        "ping",
+    ],
+)
+def test_the_webhook_starts_the_queue_only_for_what_can_make_an_issue_runnable(
+    webhook, event, payload, starts
+):
+    _, started = webhook
+    assert receive(*delivery(event, payload)) == (202 if starts else 204)
+    assert started == (["acme/analytics"] if starts else [])
+
+
+def test_a_label_starts_the_queue_once_an_hour_for_each_issue(webhook):
+    """After an error the tool labels the issue workshop:queued again, which must not retry it in a loop."""
+    labels, started = webhook
+    assert receive(*delivery("issues", labeled("workshop:queued"))) == 202
+    assert receive(*delivery("issues", labeled("workshop:queued"))) == 204  # as after an error
+    assert receive(*delivery("issues", labeled("workshop:queued", 13))) == 202
+    assert receive(*delivery("issue_comment", comment())) == 202  # comments have no limit
+    labels["acme/analytics#12"] -= workshop_modal.LABEL_RETRY_S
+    assert receive(*delivery("issues", labeled("workshop:queued"))) == 202
+    assert started == ["acme/analytics"] * 4
+
+
+@pytest.mark.filterwarnings("ignore:The work_queue function is executing locally")
+def test_a_webhook_call_runs_only_its_repo_and_only_if_configured(monkeypatch, tmp_path):
+    runs, pings = [], []
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("WORKSHOP_REPOS", "acme/analytics,Acme/Web")
+    monkeypatch.setattr(workshop_modal, "heartbeat", lambda signal, batch_id: pings.append(signal))
+    monkeypatch.setattr(workshop, "main", lambda argv: runs.append(argv) or 0)
+    monkeypatch.setattr(workshop, "gh", lambda *args, **kwargs: None)
+    monkeypatch.setattr(workshop_modal, "logs", type("Volume", (), {"commit": lambda self: None})())
+    workshop_modal.work_queue.local("acme/web")
+    workshop_modal.work_queue.local("acme/other")  # a webhook on a repo workshop does not run
+    assert runs == [["run", "Acme/Web", "--modal"]] and pings == ["/start", ""]
+    batches = (tmp_path / ".workshop/logs/batches.jsonl").read_text().splitlines()
+    assert [json.loads(line)["repos"] for line in batches] == [["Acme/Web"], ["Acme/Web"]]

@@ -460,6 +460,7 @@ class Job:
     modal: bool = False  # the agent runs in a Modal Sandbox, without GitHub tools
     validation: dict = field(default_factory=dict)  # the latest wait_for_checks result
     pr_feedback: dict = field(default_factory=dict)  # the PR feedback supplied at the start of this run
+    last_comment: str | None = ""  # the issue's last comment when the agent started; "" if it had none
     reads: list[dict] = field(
         default_factory=list
     )  # other repos listed in .workshop/repos.toml: repo, path (read-only copy) and commit, each
@@ -1297,6 +1298,7 @@ def run_record(job: Job, outcome: Outcome | None, error: str, total_s: float) ->
         "checks_reason": job.validation.get("reason", ""),
         "kind": job.kind,
         "pr_feedback": job.pr_feedback,
+        "last_comment": job.last_comment,
         "seconds": {"total": round(total_s), "agent": round(job.agent_s), "checks": round(job.checks_s)},
         **agent_usage(job.log_path),
     }
@@ -1314,11 +1316,20 @@ def tool_comment(comment: dict) -> bool:
 
 
 def answered(comments: list[dict]) -> bool:
-    """Whether someone with push access has commented since the tool's latest run summary."""
+    """Whether someone with push access has commented since the tool's latest run started its agent. The summary
+    comes after comments made while the agent worked. A record without `last_comment` counts from its summary."""
     latest = max((index for index, comment in enumerate(comments) if tool_comment(comment)), default=-1)
+    start = latest + 1
+    if latest >= 0:
+        seen = json.loads(RECORD.search(comments[latest]["body"])[1]).get("last_comment")
+        ids = [comment.get("id") for comment in comments[:latest]]
+        if seen == "":
+            start = 0
+        elif seen and seen in ids:
+            start = ids.index(seen) + 1
     return any(
         comment.get("authorAssociation") in TRUSTED_AUTHORS and not tool_comment(comment)
-        for comment in comments[latest + 1 :]
+        for comment in comments[start:]
     )
 
 
@@ -1565,6 +1576,9 @@ def work(repo: str, issue: int, names: list[str] | None, args: argparse.Namespac
         job.pr_feedback = pr_feedback_record(pr)
         latest = next((comment for comment in reversed(info["comments"]) if tool_comment(comment)), None)
         previous = json.loads(RECORD.search(latest["body"])[1]) if latest else {}
+        # Before the agent reads the thread: a comment after this one continues the issue after this run.
+        comments = view_issue(repo, issue, "comments")["comments"]
+        job.last_comment = comments[-1].get("id") if comments else ""
         code = job.run_agent(
             initial_prompt(
                 job, "" if job.github else trusted_thread(repo, issue), resumed_pr_context(job, pr)

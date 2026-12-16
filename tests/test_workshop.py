@@ -935,6 +935,31 @@ def test_a_repo_run_continues_a_waiting_issue_once_it_has_a_new_comment(fake):
     assert len(fake.state["agent_runs"]) == 2
 
 
+def test_a_comment_posted_while_a_run_works_continues_the_issue_after_it(fake, monkeypatch):
+    """The agent never saw it, though the run's summary comes after it."""
+    invoke = workshop.invoke_agent
+
+    def comment_then_invoke(job, prompt):
+        comments = fake.state["issue"]["comments"]
+        late = {
+            "id": "IC_late",
+            "body": "Add phone too.",
+            "authorAssociation": "OWNER",
+            "viewerDidAuthor": True,
+        }
+        fake.set_issue(comments=[*comments, late])
+        return invoke(job, prompt)
+
+    fake.set(agent_mode="question")
+    monkeypatch.setattr(workshop, "invoke_agent", comment_then_invoke)
+    assert fake.outcome("run", "acme/analytics") == "needs-info"
+    monkeypatch.setattr(workshop, "invoke_agent", invoke)
+    fake.set(agent_mode="pr")
+    assert fake.outcome("run", "acme/analytics") == "pr-open"
+    assert fake.run("run", "acme/analytics") == 0  # the second run started after it
+    assert len(fake.state["agent_runs"]) == 2
+
+
 def test_a_repo_run_that_fails_on_an_issue_queues_it_again_and_exits_1(fake):
     fake.set(failing={"issue comment": 0})
     assert fake.run("run", "acme/analytics") == 1
